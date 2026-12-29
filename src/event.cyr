@@ -25,6 +25,8 @@ enum CylEventKind {
     # The desktop asks for the size `x` by `y`. Nothing changes until the program calls cyl_resize.
     CYL_EV_RESIZE   = 8;
     CYL_EV_CLOSE    = 9;              # the user closed the window; the program decides what that means
+    # The text that cyl_paste asked for is there: cyl_pasted, `value` bytes. 0.2.0
+    CYL_EV_PASTE    = 10;
 }
 
 enum CylMod {
@@ -69,5 +71,6 @@ fn cyl_event_name(kind): i64 {
     if (kind == CYL_EV_FOCUS)   { return "focus"; }
     if (kind == CYL_EV_RESIZE)  { return "resize"; }
     if (kind == CYL_EV_CLOSE)   { return "close"; }
+    if (kind == CYL_EV_PASTE)   { return "paste"; }
     return "";
 }

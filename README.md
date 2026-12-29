@@ -31,12 +31,13 @@ loop {
 
 | | Wayland | aethersafha |
 |---|---|---|
-| Keys: press, release, repeat; Linux's number and the USB HID usage of each | yes | yes, none while Ctrl is held |
+| Keys: press, release, repeat; Linux's number and the USB HID usage of each | yes | yes; while Ctrl is held only C, X, V and A, with `CYL_CLIPBOARD` |
 | Shift, Ctrl, Alt, Super with every event | yes | yes |
 | Pointer, five buttons, wheel in 120ths of a detent and in pixels | yes | yes, whole detents, no sideways |
 | Pointer leaves the window | yes | no |
 | A new size, a least size, closing | yes | yes; the least size is kept by the program only |
 | Title, cursor (arrow, text, hand, none) | yes | no |
+| Copy and paste of text, with `CYL_CLIPBOARD` | yes, as long as the window is there | yes, and the desktop keeps it |
 | A frame with a title bar | where the desktop draws one | yes |
 
 `cyl_has` answers for what one of them lacks. Where a program is started is found out by `cyl_open`: AGNOS is
@@ -48,24 +49,45 @@ aethersafha; on Linux `$SETU_SOCKET` names an aethersafha, and anything else is 
 - A desktop that hangs or dies does not hang the program. What cannot be sent within 2 seconds ends the window, and
   `cyl_next` answers -1.
 - A frame that is on the screen is never drawn into: there are two, and `cyl_pixels` is 0 while the desktop has both.
+- A program that asks for what was copied and never takes it, or closes the pipe, holds up nothing and ends nothing.
 - A frame, an event and a new size on Wayland cost the heap nothing.
 - Nothing is global but the last error, so a program may have several windows.
+
+## Copy and paste
+
+```
+var win = cyl_open(CYL_ANY, "Title", "app-id", 800, 560, 520, 380, CYL_CLIPBOARD);
+...
+if (cyl_event_kind(&ev) == CYL_EV_KEY && cyl_event_value(&ev) == 1 && cyl_event_mods(&ev) == CYL_CTRL) {
+    if (takhti_key(cyl_event_usage(&ev)) == TAKHTI_COPY) { cyl_copy(win, text, n); }
+    if (takhti_key(cyl_event_usage(&ev)) == TAKHTI_PASTE) { cyl_paste(win); }
+}
+if (cyl_event_kind(&ev) == CYL_EV_PASTE) { insert(cyl_pasted(win), cyl_pasted_len(win)); }
+```
+
+Text only, UTF-8, and 64 KB of it at most, on both desktops. A paste comes as an event, because another program has to give
+it first. On aethersafha this is [takhti](https://github.com/MacCracken/takhti).
 
 ## Use it
 
 ```toml
 [deps.setu]
 git = "https://github.com/MacCracken/setu.git"
-tag = "0.9.2"
+tag = "0.10.0"
 modules = ["dist/setu.cyr"]
+
+[deps.takhti]
+git = "https://github.com/MacCracken/takhti.git"
+tag = "0.1.0"
+modules = ["dist/takhti.cyr"]
 
 [deps.cylander]
 git = "https://github.com/MacCracken/cylander.git"
-tag = "0.1.0"
+tag = "0.2.0"
 modules = ["dist/cylander.cyr"]
 ```
 
-`setu` before it: cylander is a client of it. It does not compile for Windows, and so neither does this.
+`setu` and `takhti` before it. setu does not compile for Windows, and so neither does this.
 
 - [Moving an application over](docs/guides/adopting.md), for those with a Wayland client of their own
 - [With dhancha](docs/guides/dhancha.md), for those with widgets
@@ -73,7 +95,7 @@ modules = ["dist/cylander.cyr"]
 
 ## Checks
 
-`bash scripts/gates.sh`, about 10 seconds: 303 assertions on x86_64 and again on aarch64 under qemu, against two small
+`bash scripts/gates.sh`, about 20 seconds: 404 assertions on x86_64 and again on aarch64 under qemu, against two small
 desktops written for it; and the demo against a desktop made of libwayland-server, which takes every request apart
 itself, at seat versions 1, 5 and 9.
 

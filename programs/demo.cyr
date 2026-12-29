@@ -1,5 +1,6 @@
 # demo.cyr — a window that shows what cylander gives: a square that follows the pointer, arrows and the wheel that
 # move it, and every event as a line on the terminal. Esc or the window's close ends it.
+# Ctrl+C copies where the square is, as "x y", and Ctrl+V puts it to a place that was copied, from here or anywhere.
 #
 #   demo [frames]      ends by itself after so many frames, for a try without hands
 include "lib/args.cyr"
@@ -29,6 +30,28 @@ fn draw(win, px): i64 {
     return 0;
 }
 
+# The square to "x y", if the text is that.
+fn to_place(text): i64 {
+    say("pasted "); say(text); say("\n");
+    var n: i64[2];
+    var k = 0;
+    while (k < 2) {
+        var i = 0;
+        n[k] = 0;
+        while (i < 5 && load8(text) >= 48 && load8(text) <= 57) {
+            n[k] = n[k] * 10 + load8(text) - 48;
+            text = text + 1;
+            i = i + 1;
+        }
+        if (i == 0 || (k == 0 && load8(text) != 32)) { return 0; }
+        text = text + 1;
+        k = k + 1;
+    }
+    g_x = n[0];
+    g_y = n[1];
+    return 1;
+}
+
 fn on_event(win, ev): i64 {
     var kind = cyl_event_kind(ev);
     say(cyl_event_name(kind));
@@ -42,6 +65,19 @@ fn on_event(win, ev): i64 {
     if (kind == CYL_EV_RESIZE) { cyl_resize(win); }
     if (kind == CYL_EV_MOTION) { g_x = cyl_event_x(ev); g_y = cyl_event_y(ev); }
     if (kind == CYL_EV_WHEEL) { g_y = g_y - cyl_event_px(ev) / 256; }
+    if (kind == CYL_EV_PASTE) { to_place(cyl_pasted(win)); }
+    if (kind == CYL_EV_KEY && cyl_event_value(ev) == 1 && cyl_event_mods(ev) == CYL_CTRL) {
+        var what = takhti_key(cyl_event_usage(ev));
+        if (what == TAKHTI_COPY) {
+            var text[64];
+            var n = fmt_int_buf(g_x, &text);
+            store8(&text + n, 32);
+            n = n + 1 + fmt_int_buf(g_y, &text + n + 1);
+            say("copy "); say_int(cyl_copy(win, &text, n)); say("\n");
+        }
+        if (what == TAKHTI_PASTE && cyl_paste(win) == 0) { say("nothing to paste\n"); }
+        return 0;
+    }
     if (kind == CYL_EV_KEY && cyl_event_value(ev) != 0) {
         var u = cyl_event_usage(ev);
         if (u == 0x29) { return 1; }
@@ -61,7 +97,7 @@ fn main() {
         var a = argv(1);
         while (load8(a) >= 48 && load8(a) <= 57) { frames = frames * 10 + load8(a) - 48; a = a + 1; }
     }
-    var win = cyl_open(CYL_ANY, "cylander", "cylander-demo", 480, 320, 200, 150, 0);
+    var win = cyl_open(CYL_ANY, "cylander", "cylander-demo", 480, 320, 200, 150, CYL_CLIPBOARD);
     if (win == 0) { say("demo: "); say(cyl_error_text()); say("\n"); return 1; }
     var ev[72];
     var dirty = 1;

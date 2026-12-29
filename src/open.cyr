@@ -50,7 +50,8 @@ fn cyl_desktop(): i64 {
 
 # @public — a window of w by h, or 0; cyl_error says why. `desktop` is CYL_ANY, or the one it has to be. `app_id` is
 # the name the desktop knows the program by, that of its .desktop file. The window is not to get smaller than min_w by
-# min_h, 0 for no such size; a desktop may do so all the same, and then the program is not told. `flags` are of CylFlag.
+# min_h, 0 for no such size; a desktop may do so all the same, and then the program is not told. `flags` are of
+# CylFlag.
 # ⚠ The desktop may give another size at once: ask cyl_width and cyl_height.
 fn cyl_open(desktop, title, app_id, w, h, min_w, min_h, flags): i64 {
     if (desktop == CYL_ANY) { desktop = cyl_desktop(); }
@@ -120,8 +121,8 @@ fn cyl_fd(win): i64      { return load64(win + _CW_FD); }
 
 # ---- events ----
 
-# @public — the next event at `ev`, CYL_EVENT_SIZE bytes: 1; 0 when there is none now; -1 once the desktop is gone and
-# everything it said was handed out. Never waits.
+# @public — the next event at `ev`, CYL_EVENT_SIZE bytes: 1; 0 when there is none now; -1 once the desktop is gone
+# and everything it said was handed out. Never waits.
 fn cyl_next(win, ev): i64 {
     if (cyl__pop(win, ev) == 1) { return 1; }
     var r = 0 - 1;
@@ -130,12 +131,17 @@ fn cyl_next(win, ev): i64 {
         if (r >= 0 && load64(win + _CW_OWED) == 1) {
             if (clock_now_ms() - load64(win + _CW_TRIED) >= CYL_AGAIN_MS) { cyl__setu_present(win); }
         }
+        if (r >= 0 && load64(win + _CW_CLIP) != 0) {
+            takhti_tick(load64(win + _CW_CLIP), load64(win + _CW_CLIENT), clock_now_ms());
+        }
     }
     #ifdef CYRIUS_TARGET_LINUX
     if (load64(win + _CW_DESKTOP) == CYL_WAYLAND) {
         # A read may be all of one that says nothing to the program, with more behind it.
         r = cyl__wayland_read(win, 0);
         while (r > 0 && load64(win + _CW_Q_N) == 0) { r = cyl__wayland_read(win, 0); }
+        cyl__give_on(win);
+        cyl__paste_on(win);
     }
     #endif
     if (load64(win + _CW_Q_N) == 0) {
@@ -156,6 +162,12 @@ fn cyl_due(win): i64 {
         if (left < 0) { left = 0; }
         if (due < 0 || left < due) { due = left; }
     }
+    var clip = 0 - 1;
+    if (load64(win + _CW_CLIP) != 0) { clip = takhti_due(load64(win + _CW_CLIP), now); }
+    #ifdef CYRIUS_TARGET_LINUX
+    if (load64(win + _CW_PIPE) >= 0 || cyl__gives(win) == 1) { clip = _CYL_PIPE_AGAIN_MS; }
+    #endif
+    if (clip >= 0 && (due < 0 || clip < due)) { due = clip; }
     return due;
 }
 
@@ -254,6 +266,10 @@ fn cyl_set_cursor(win, cursor): i64 {
 fn cyl_has(win, what): i64 {
     var wayland = load64(win + _CW_DESKTOP) == CYL_WAYLAND;
     if (what == CYL_STAYS) { return wayland == 0; }
+    if (what == CYL_HAS_CLIPBOARD) {
+        if (load64(win + _CW_CLIP) != 0) { return takhti_there(load64(win + _CW_CLIP)); }
+        return load64(win + _CW_DATA) != 0;
+    }
     if (what < CYL_HAS_CTRL || what > CYL_STAYS) { return 0; }
     return wayland;
 }
@@ -266,11 +282,69 @@ fn cyl_forget(win): i64 {
     return 0;
 }
 
+# ---- the clipboard, for a window that was opened with CYL_CLIPBOARD (0.2.0) ----
+
+# @public — copy the `n` bytes at `text`: 1, or a TakhtiErr below 0 with the clipboard as it was: there is none,
+# it is too long, or it is no text. The program may do with its own what it likes afterwards. 0 bytes empty it.
+# ⚠ On Wayland it is there as long as this window is; on aethersafha the desktop keeps it.
+fn cyl_copy(win, text, n): i64 {
+    if (n < 0 || n > TAKHTI_MOST) { return TAKHTI_TOO_LONG; }
+    if (takhti_is_text(text, n) == 0) { return TAKHTI_NOT_TEXT; }
+    if (load64(win + _CW_DESKTOP) == CYL_SETU) {
+        if (load64(win + _CW_CLIP) == 0 || load64(win + _CW_GONE) == 1) { return TAKHTI_NONE; }
+        return takhti_copy(load64(win + _CW_CLIP), load64(win + _CW_CLIENT), text, n, clock_now_ms());
+    }
+    #ifdef CYRIUS_TARGET_LINUX
+    return cyl__wayland_copy(win, text, n);
+    #endif
+    return TAKHTI_NONE;
+}
+
+# @public — ask for what there is to paste: 1, and a CYL_EV_PASTE says when it is there; 0 when there is nothing.
+# It may be the next event or come much later or never: it is another program's to give. Asking again takes the
+# place of asking.
+fn cyl_paste(win): i64 {
+    if (load64(win + _CW_DESKTOP) == CYL_SETU) {
+        if (load64(win + _CW_CLIP) == 0 || load64(win + _CW_GONE) == 1) { return 0; }
+        var r = takhti_paste(load64(win + _CW_CLIP), load64(win + _CW_CLIENT), clock_now_ms());
+        if (r == TAKHTI_CAME) { return cyl__setu_came(win); }
+        return r != 0;
+    }
+    #ifdef CYRIUS_TARGET_LINUX
+    return cyl__wayland_paste(win);
+    #endif
+    return 0;
+}
+
+# @public — whether there is something to paste now.
+fn cyl_can_paste(win): i64 {
+    if (load64(win + _CW_CLIP) != 0) { return takhti_bytes(load64(win + _CW_CLIP)) > 0; }
+    if (load64(win + _CW_SOURCE) != 0) { return 1; }
+    return load64(win + _CW_OFFER) != 0 && load64(win + _CW_OFFER_TYPE) != 0;
+}
+
+# @public — the text that the last CYL_EV_PASTE told of, with a 0 behind it, and how long it is. Good until the
+# next cyl_paste.
+fn cyl_pasted(win): i64 {
+    if (load64(win + _CW_PASTED) == 0) { return ""; }
+    return load64(win + _CW_PASTED);
+}
+fn cyl_pasted_len(win): i64 { return load64(win + _CW_PASTED_N); }
+
+# How long the end of a window waits for the desktop to fetch what was copied last.
+var CYL_KEPT_MS = 1000;
+
 # @public — end the window and its connection. The record is not to be used again.
 fn cyl_close(win): i64 {
     if (win == 0) { return 0; }
     if (load64(win + _CW_DESKTOP) == CYL_SETU) {
-        if (load64(win + _CW_CLIENT) != 0) { setu_client_close(load64(win + _CW_CLIENT)); }
+        if (load64(win + _CW_CLIENT) != 0) {
+            # A copy that is still on its way would end here.
+            if (load64(win + _CW_CLIP) != 0 && load64(win + _CW_GONE) == 0) {
+                takhti_finish(load64(win + _CW_CLIP), load64(win + _CW_CLIENT), CYL_KEPT_MS);
+            }
+            setu_client_close(load64(win + _CW_CLIENT));
+        }
         store64(win + _CW_CLIENT, 0);
         store64(win + _CW_GONE, 1);
         return 0;

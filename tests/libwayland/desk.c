@@ -6,10 +6,12 @@
  *
  *   desk <socket name> <file for the last frame> <seat version> <compositor version> <bare: no decorations or shapes>
  */
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <wayland-server.h>
 #include "xdg-shell.h"
 #include "xdg-decoration.h"
@@ -24,6 +26,55 @@ static void destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_de
 static void nothing() {}
 
 struct surface { struct wl_resource *buffer, *callback; };
+
+/* The clipboard: what the program offers is fetched by a pipe, then somebody else copies, and the program may paste that. */
+static struct wl_resource *data_device, *source;
+static int types, given, taken;
+static uint32_t by;
+static char got[256];
+static void source_offer(struct wl_client *c, struct wl_resource *r, const char *type) { types += !strncmp(type, "text/plain", 10) || !strcmp(type, "UTF8_STRING"); }
+static const struct wl_data_source_interface sources = { .offer = source_offer, .destroy = destroy, .set_actions = nothing };
+static void source_gone(struct wl_resource *r) { if (source == r) source = NULL; }
+static void create_source(struct wl_client *c, struct wl_resource *r, uint32_t id) {
+    struct wl_resource *n = wl_resource_create(c, &wl_data_source_interface, wl_resource_get_version(r), id);
+    wl_resource_set_implementation(n, &sources, NULL, source_gone);
+}
+static void offer_receive(struct wl_client *c, struct wl_resource *r, const char *type, int32_t fd) {
+    if (!strcmp(type, "text/plain;charset=utf-8")) taken = write(fd, "400 60", 6);
+    close(fd);
+}
+static const struct wl_data_offer_interface offers = { .accept = (void *)nothing, .receive = offer_receive, .destroy = destroy, .finish = (void *)nothing, .set_actions = nothing };
+static int fetch(int fd, uint32_t mask, void *data) {
+    int n = read(fd, got + given, sizeof got - 1 - given);
+    if (n > 0) { given += n; return 0; }
+    wl_event_source_remove(*(struct wl_event_source **)data);
+    close(fd);
+    /* Now it is another program's turn. */
+    if (source) wl_data_source_send_cancelled(source);
+    struct wl_resource *o = wl_resource_create(wl_resource_get_client(data_device), &wl_data_offer_interface, wl_resource_get_version(data_device), 0);
+    wl_resource_set_implementation(o, &offers, NULL, NULL);
+    wl_data_device_send_data_offer(data_device, o);
+    wl_data_offer_send_offer(o, "image/png");
+    wl_data_offer_send_offer(o, "text/plain;charset=utf-8");
+    wl_data_device_send_selection(data_device, o);
+    return 0;
+}
+static void set_selection(struct wl_client *c, struct wl_resource *r, struct wl_resource *s, uint32_t serial) {
+    static struct wl_event_source *reader;
+    int ends[2];
+    source = s;
+    by = serial;
+    if (!s || pipe2(ends, O_CLOEXEC)) return;
+    wl_data_source_send_send(s, "text/plain;charset=utf-8", ends[1]);
+    close(ends[1]);
+    reader = wl_event_loop_add_fd(wl_display_get_event_loop(display), ends[0], WL_EVENT_READABLE, fetch, &reader);
+}
+static const struct wl_data_device_interface devices = { .start_drag = (void *)nothing, .set_selection = set_selection, .release = destroy };
+static void get_device_of(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *seat) {
+    data_device = wl_resource_create(c, &wl_data_device_interface, wl_resource_get_version(r), id);
+    wl_resource_set_implementation(data_device, &devices, NULL, NULL);
+}
+static const struct wl_data_device_manager_interface manager = { .create_data_source = create_source, .get_data_device = get_device_of };
 
 static void s_attach(struct wl_client *c, struct wl_resource *r, struct wl_resource *b, int32_t x, int32_t y) {
     ((struct surface *)wl_resource_get_user_data(r))->buffer = b;
@@ -67,6 +118,15 @@ static void play(void) {
         if (v >= 5) wl_pointer_send_frame(pointer);
     }
     if (step == 3) configure(640, 360);
+    if ((step == 5 || step == 20) && keyboard) {                /* Ctrl+C, and when the other one has copied, Ctrl+V */
+        uint32_t key = step == 5 ? 46 : 47;
+        wl_keyboard_send_key(keyboard, s, 10, 29, 1);
+        wl_keyboard_send_modifiers(keyboard, s, 4, 0, 0, 0);
+        wl_keyboard_send_key(keyboard, key == 46 ? 777 : 778, 11, key, 1);
+        wl_keyboard_send_key(keyboard, s, 12, key, 0);
+        wl_keyboard_send_key(keyboard, s, 13, 29, 0);
+        wl_keyboard_send_modifiers(keyboard, s, 0, 0, 0, 0);
+    }
     if (step == 4) xdg_wm_base_send_ping(wl_resource_get_user_data(xdg), 99);
 }
 static void s_commit(struct wl_client *c, struct wl_resource *r) {
@@ -165,7 +225,7 @@ static void bind(struct wl_client *c, void *what, uint32_t version, uint32_t id)
     const struct wl_interface *i = what;
     struct wl_resource *r = wl_resource_create(c, i, version, id);
     const void *with = i == &wl_compositor_interface ? (void *)&compositor : i == &xdg_wm_base_interface ? (void *)&wm
-        : i == &wl_seat_interface ? (void *)&seat : i == &zxdg_decoration_manager_v1_interface ? (void *)&decorations : (void *)&shaper;
+        : i == &wl_data_device_manager_interface ? (void *)&manager : i == &wl_seat_interface ? (void *)&seat : i == &zxdg_decoration_manager_v1_interface ? (void *)&decorations : (void *)&shaper;
     wl_resource_set_implementation(r, with, NULL, NULL);
     if (i == &wl_seat_interface) wl_seat_send_capabilities(r, 3);
 }
@@ -183,6 +243,7 @@ int main(int argc, char **argv) {
     wl_global_create(display, &wl_compositor_interface, atoi(argv[4]), (void *)&wl_compositor_interface, bind);
     wl_global_create(display, &xdg_wm_base_interface, 6, (void *)&xdg_wm_base_interface, bind);
     wl_global_create(display, &wl_seat_interface, atoi(argv[3]), (void *)&wl_seat_interface, bind);
+    wl_global_create(display, &wl_data_device_manager_interface, 3, (void *)&wl_data_device_manager_interface, bind);
     if (atoi(argv[5]) == 0) {
         wl_global_create(display, &zxdg_decoration_manager_v1_interface, 1, (void *)&zxdg_decoration_manager_v1_interface, bind);
         wl_global_create(display, &wp_cursor_shape_manager_v1_interface, 1, (void *)&wp_cursor_shape_manager_v1_interface, bind);
@@ -191,6 +252,7 @@ int main(int argc, char **argv) {
     wl_event_source_timer_update(wl_event_loop_add_timer(wl_display_get_event_loop(display), late, NULL), 15000);
     wl_display_run(display);
     printf("commits %d frames %d acks %d resized %d pongs %d shapes %d cursors %d\n", commits, frames, acks, resized > 0, pongs, shapes > 0, cursors > 0);
+    printf("copied \"%s\" as %d types by serial %u, pasted %d bytes\n", got, types, by, taken);
     wl_display_destroy(display);
     return 0;
 }

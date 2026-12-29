@@ -41,13 +41,25 @@ enum DeskSaw {
     D_NO_SHM = 464;
     D_DEAF = 472;         # 1: reads nothing more
     D_CAPS = 480;
-    DESK_SHARED = 4096;
+    # The clipboard
+    D_OWNER = 488;        # the program's source that is the clipboard, and by which serial
+    D_OWNER_SERIAL = 496;
+    D_TYPES = 504;        # how many types it is offered as
+    D_WANT = 512;         # the test wants what was copied: 1 all of it, 2 and closes the pipe, 3 and never reads it
+    D_GOT_N = 520;        # -1 while it is fetched
+    D_ASKED_TYPE = 528;   # what the program asked for of another's text
+    D_MODE_OF = 656;      # how that is given: 0 in two parts, 1 never, 2 too much, 3 no text, 4 slowly
+    D_ENDED = 664;        # offers that the program has given back
+    D_PASTE_N = 672;
+    D_PASTE = 4096;       # another's text, and what was fetched
+    D_GOT = 74000;
+    DESK_SHARED = 147456;
 }
 
 enum DeskKind {
     I_NONE; I_DISPLAY; I_REGISTRY; I_CALLBACK; I_COMPOSITOR; I_SURFACE; I_SHM; I_POOL; I_BUFFER;
     I_SEAT; I_KEYBOARD; I_POINTER;
-    I_WM; I_XDG; I_TOP; I_DECOR_M; I_DECOR; I_SHAPE_M; I_SHAPE;
+    I_WM; I_XDG; I_TOP; I_DECOR_M; I_DECOR; I_SHAPE_M; I_SHAPE; I_DATA_M; I_DATA; I_SOURCE;
 }
 
 var S = 0;                # what both have
@@ -99,7 +111,71 @@ fn d_global(reg, name, iface, version) {
     return d_say(reg, 0, &x, 12 + pad);
 }
 
+# A message with a descriptor beside it.
+fn d_say_fd(id, op, args, n, fd) {
+    var m[128];
+    store32(&m, id);
+    store32(&m + 4, ((8 + n) << 16) | op);
+    memcpy(&m + 8, args, n);
+    var iov: i64[2];
+    iov[0] = &m;
+    iov[1] = 8 + n;
+    var beside: i64[3];
+    beside[0] = 20;
+    store32(&beside + 8, 1);
+    store32(&beside + 12, 1);
+    store32(&beside + 16, fd);
+    var h: i64[7];
+    h[0] = 0; h[1] = 0; h[2] = &iov; h[3] = 1; h[4] = &beside; h[5] = 24; h[6] = 0;
+    sys_sendmsg(d_fd, &h, 0);
+    return sys_close(fd);
+}
+
+# What the program copied, by a pipe, as another program would have it.
+fn d_fetch() {
+    var how = load64(S + D_WANT);
+    store64(S + D_WANT, 0);
+    var ends[8];
+    sys_pipe(&ends);
+    # A small one, so that a long text does not go in at once: F_SETPIPE_SZ
+    sys_fcntl(load32(&ends), 1031, 4096);
+    var x[40];
+    memset(&x, 0, 40);
+    store32(&x, 25);
+    memcpy(&x + 4, "text/plain;charset=utf-8", 24);
+    d_say_fd(load64(S + D_OWNER), 1, &x, 32, load32(&ends + 4));
+    if (how == 2) { sys_close(load32(&ends)); return store64(S + D_GOT_N, 0); }
+    if (how == 3) { return store64(S + D_GOT_N, 0); }
+    var n = 0;
+    loop {
+        var r = sys_read(load32(&ends), S + D_GOT + n, 70000 - n);
+        if (r <= 0) { break; }
+        n = n + r;
+    }
+    sys_close(load32(&ends));
+    return store64(S + D_GOT_N, n);
+}
+
+# Another's text into the pipe that the program gave.
+fn d_give(fd) {
+    var how = load64(S + D_MODE_OF);
+    if (how == 1) { return 0; }                                    # it is kept open, and nothing comes
+    var n = load64(S + D_PASTE_N);
+    if (how == 3) { sys_write(fd, "ab\xFFcd", 5); return sys_close(fd); }
+    sys_write(fd, S + D_PASTE, n / 2);
+    if (how == 4) { sleep_ms(120); }
+    sys_write(fd, S + D_PASTE + n / 2, n - n / 2);
+    if (how == 2) { sys_write(fd, S + D_PASTE, 1); }
+    return sys_close(fd);
+}
+
 fn d_take(id, op, a, n, fd) {
+    if (id >= 0xFF000000) {                                        # an offer, which the desktop has made
+        if (op == 2) { return store64(S + D_ENDED, load64(S + D_ENDED) + 1); }
+        if (op != 1 || fd < 0) { return d_end(24); }
+        memcpy(S + D_ASKED_TYPE, a + 4, load32(a));
+        return d_give(fd);
+    }
     if (id > 511) { return d_end(5); }
     var kind = d_kind[id];
     if (kind == I_DISPLAY) {
@@ -113,6 +189,7 @@ fn d_take(id, op, a, n, fd) {
         d_global(r, 5, "wl_seat", load64(S + D_SEAT_V));
         if (load64(S + D_NO_DECOR) == 0) { d_global(r, 6, "zxdg_decoration_manager_v1", 1); }
         if (load64(S + D_NO_SHAPES) == 0) { d_global(r, 7, "wp_cursor_shape_manager_v1", 1); }
+        d_global(r, 8, "wl_data_device_manager", 4);
         return 0;
     }
     if (kind == I_REGISTRY) {
@@ -135,6 +212,7 @@ fn d_take(id, op, a, n, fd) {
         }
         if (name == 6) { return d_new(nid, I_DECOR_M); }
         if (name == 7) { return d_new(nid, I_SHAPE_M); }
+        if (name == 8) { if (v != 3) { return d_end(23); } return d_new(nid, I_DATA_M); }
         return d_end(11);
     }
     if (kind == I_COMPOSITOR) { return d_new(load32(a), I_SURFACE); }
@@ -187,9 +265,33 @@ fn d_take(id, op, a, n, fd) {
     if (kind == I_SEAT) {
         if (op == 0) { return d_new(load32(a), I_POINTER); }
         d_new(load32(a), I_KEYBOARD);
+        # The layout, by a descriptor that has to be told from those of the clipboard
+        var km[8];
+        store32(&km, 1);
+        store32(&km + 4, 4);
+        d_say_fd(load32(a), 0, &km, 8, sys_memfd_create("keymap", 1));
         # 40 a second after 300 ms
         if (load64(S + D_SEAT_V) >= 4) { var x[8]; store32(&x, 40); store32(&x + 4, 300); d_say(load32(a), 5, &x, 8); }
         return 0;
+    }
+    if (kind == I_DATA_M) {
+        if (op == 0) { return d_new(load32(a), I_SOURCE); }
+        d_need(load32(a + 4), I_SEAT);
+        return d_new(load32(a), I_DATA);
+    }
+    if (kind == I_SOURCE) {
+        if (op == 0) { return store64(S + D_TYPES, load64(S + D_TYPES) + 1); }
+        if (op != 1) { return d_end(25); }
+        if (load64(S + D_OWNER) == id) { store64(S + D_OWNER, 0); }
+        return d_gone(id);
+    }
+    if (kind == I_DATA) {
+        if (op != 1) { return d_end(26); }
+        if (load32(a) != 0) { d_need(load32(a), I_SOURCE); }
+        # Who had it before is told, though it is the same program.
+        if (load64(S + D_OWNER) != 0 && load64(S + D_OWNER) != load32(a)) { d_say(load64(S + D_OWNER), 2, 0, 0); }
+        store64(S + D_OWNER_SERIAL, load32(a + 4));
+        return store64(S + D_OWNER, load32(a));
     }
     if (kind == I_KEYBOARD) { return d_gone(id); }
     if (kind == I_POINTER) {
@@ -246,7 +348,12 @@ fn desk_run(fd, pipe) {
     var had = 0;
     d_fd = fd;
     d_kind[1] = I_DISPLAY;
+    # A program that has asked twice closes the pipe of the first time, and this one writes into it.
+    var broken_pipe[8];
+    store64(&broken_pipe, 0x1000);
+    sys_sigprocmask(0, &broken_pipe, 0);
     loop {
+        if (load64(S + D_WANT) != 0) { d_fetch(); }
         # No longer than this is what the test says kept waiting
         var there = 0;
         if (load64(S + D_DEAF) == 0) { there = fd_wait_ready(fd, 0, 2); } else { sleep_ms(2); }
@@ -275,7 +382,8 @@ fn desk_run(fd, pipe) {
                 if (at + size > had) { break; }
                 var id = load32(&bytes + at);
                 var op = load32(&bytes + at + 4) & 0xFFFF;
-                if (d_kind[id & 511] == I_SHM) { d_take(id, op, &bytes + at + 8, size - 8, with); with = 0 - 1; }
+                if (id >= 0xFF000000 && op == 1) { d_take(id, op, &bytes + at + 8, size - 8, with); with = 0 - 1; }
+                elif (d_kind[id & 511] == I_SHM) { d_take(id, op, &bytes + at + 8, size - 8, with); with = 0 - 1; }
                 else { d_take(id, op, &bytes + at + 8, size - 8, 0 - 1); }
                 at = at + size;
             }

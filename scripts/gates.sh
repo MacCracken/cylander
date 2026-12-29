@@ -8,7 +8,7 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 FAILED=0
 fail() { echo "FAILED: $1"; FAILED=1; }
-SUITES="keys wayland setu"
+SUITES="keys wayland setu clipboard"
 
 cyrius deps --verify > "$OUT/deps.log" 2>&1 || fail "deps --verify"
 cyrius fmt --check src/*.cyr programs/*.cyr tests/*.cyr tests/*.tcyr > "$OUT/fmt.log" 2>&1 || fail "fmt: $(tail -3 "$OUT/fmt.log")"

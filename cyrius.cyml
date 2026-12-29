@@ -20,17 +20,23 @@ modules = [
     "src/wire.cyr",
     "src/wayland.cyr",
     "src/desktop.cyr",
+    "src/clipboard.cyr",
     "src/open.cyr",
 ]
 
 [deps]
 stdlib = ["string", "alloc", "io", "syscalls", "chrono", "mmap"]
 
-# The other desktop: the client of aethersafha's display protocol.
+# The other desktop: the client of aethersafha's display protocol, and of its clipboard.
 [deps.setu]
 git = "https://github.com/MacCracken/setu.git"
-tag = "0.9.2"
+tag = "0.10.0"
 modules = ["dist/setu.cyr"]
+
+[deps.takhti]
+git = "https://github.com/MacCracken/takhti.git"
+tag = "0.1.0"
+modules = ["dist/takhti.cyr"]
 
 # For the tests and the demo only
 [test]

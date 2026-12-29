@@ -29,9 +29,11 @@ try() {
     env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUN" $B/desk "d$1$2$3" "$B/frame-$1-$2-$3.ppm" "$1" "$2" "$3" > "$B/desk-$1-$2-$3.txt" 2>&1 &
     local desk=$!
     for _ in $(seq 100); do [ -S "$RUN/d$1$2$3" ] && break; sleep 0.02; done
-    env -u SETU_SOCKET -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUN" WAYLAND_DISPLAY="d$1$2$3" timeout 12 build/demo 30 > "$B/demo-$1-$2-$3.txt" 2>&1 || true
+    env -u SETU_SOCKET -u WAYLAND_SOCKET XDG_RUNTIME_DIR="$RUN" WAYLAND_DISPLAY="d$1$2$3" timeout 12 build/demo 40 > "$B/demo-$1-$2-$3.txt" 2>&1 || true
     wait $desk || true
-    if ! grep -q "$4" "$B/desk-$1-$2-$3.txt" || ! grep -q "demo: .* frames of 640 by 360" "$B/demo-$1-$2-$3.txt"; then
+    if ! grep -q "$4" "$B/desk-$1-$2-$3.txt" || ! grep -q "demo: .* frames of 640 by 360" "$B/demo-$1-$2-$3.txt" \
+        || ! grep -q 'copied "200 135" as 3 types by serial 777, pasted 6 bytes' "$B/desk-$1-$2-$3.txt" \
+        || ! grep -q "pasted 400 60" "$B/demo-$1-$2-$3.txt"; then
         echo "FAIL: interop, seat $1, compositor $2, bare $3"; cat "$B/desk-$1-$2-$3.txt" "$B/demo-$1-$2-$3.txt"; return 1
     fi
     echo "  interop, seat $1, compositor $2, bare $3: ok"

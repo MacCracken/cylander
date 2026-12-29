@@ -1,7 +1,8 @@
 # window.cyr — the record of a window, and what both desktops share: the queue of events, the modifiers, the key that
 # is held, and the pointer.
 #
-# Everything a window has is in its record and nothing is global, so a test can have a window of its own for every case.
+# Everything a window has is in its record and nothing is global, so a test can have a window of its own for every
+# case.
 
 # Why cyl_open gave no window.
 enum CylErr {
@@ -25,6 +26,8 @@ enum CylFlag {
     CYL_KEEP      = 1;
     # No repeats: for a program that makes its own, or wants none.
     CYL_NO_REPEAT = 2;
+    # The program copies and pastes: cyl_copy, cyl_paste. aethersafha gives it Ctrl with C, X, V and A only then. 0.2.0
+    CYL_CLIPBOARD = 4;
 }
 
 enum CylCursor {
@@ -40,6 +43,7 @@ enum CylHas {
     CYL_HAS_TITLE  = 2;               # cyl_set_title is seen
     CYL_HAS_CURSOR = 3;               # cyl_set_cursor is seen
     CYL_HAS_LEAVE  = 4;               # it is told when the pointer leaves
+    CYL_HAS_CLIPBOARD = 6;            # there is one now. aethersafha says so with the keyboard, so not at once
     CYL_STAYS      = 5;               # the last frame stays when the program has ended, until the user closes it
 }
 
@@ -128,7 +132,32 @@ enum CylWindow {
     _CW_ROOM = 560;
     _CW_OWED = 568;                   # a frame that was not taken, and when that was
     _CW_TRIED = 576;
-    CYL_WINDOW_SIZE = 584;
+    # The clipboard, of either desktop
+    _CW_PASTED = 584;                 # the text that came last, and how long it is
+    _CW_PASTED_N = 592;
+    _CW_CLIP = 600;                   # setu: takhti's end
+    _CW_SERIAL = 608;                 # Wayland: of the last key or button, by which a copy proves that somebody asked
+    _CW_DATA_MANAGER = 616;
+    _CW_DATA = 624;                   # the seat's data device
+    _CW_OWN = 632;                    # what was copied here, and how long it is
+    _CW_OWN_N = 640;
+    _CW_SOURCE = 648;                 # the object it is offered by, as long as it is the desktop's choice
+    _CW_OLD = 656;                    # four before that, which may be asked for still, and which is the next to go
+    _CW_OLD_AT = 688;
+    _CW_COMING = 696;                 # an offer of somebody's that is being described, and the best of its types
+    _CW_COMING_TYPE = 704;
+    _CW_OFFER = 712;                  # the one that is the clipboard
+    _CW_OFFER_TYPE = 720;
+    _CW_DRAGGED = 728;                # and one that is dragged over the window, which nobody takes
+    _CW_PIPE = 736;                   # where a paste comes from, or -1; how much is there; when it is given up
+    _CW_PIPE_N = 744;
+    _CW_PIPE_AT = 752;
+    _CW_GIVE = 760;                   # four that take what was copied: descriptor or -1, how much they have, and when
+    _CW_GIVE_N = 792;                 # they are given up
+    _CW_GIVE_AT = 824;
+    _CW_FDS = 856;                    # descriptors that came and were not taken yet, as 32-bit words, and how many
+    _CW_FDS_N = 984;
+    CYL_WINDOW_SIZE = 992;
 }
 
 # A record with nothing in it, or 0.
@@ -147,6 +176,9 @@ fn cyl__new(desktop, w, h, flags): i64 {
     store64(win + _CW_REP_EVERY, 33);
     store64(win + _CW_DRAW, 0 - 1);
     store64(win + _CW_LAST, 0 - 1);
+    store64(win + _CW_PIPE, 0 - 1);
+    var i = 0;
+    while (i < 4) { store64(win + _CW_GIVE + 8 * i, 0 - 1); i = i + 1; }
     return win;
 }
 

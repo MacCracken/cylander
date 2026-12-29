@@ -10,7 +10,7 @@
 
 | What | What it needs |
 |---|---|
-| **The clipboard** | Wayland has one (`wl_data_device`), setu has not. abacus plans it for its 3.1.0, and setu's messages come first |
+| **Pictures and files in the clipboard**, and the selection by the middle button | A type beside the text; `zwp_primary_selection`; for aethersafha see takhti's roadmap |
 | **A title bar on GNOME**, which offers no xdg-decoration | One drawn here, with `xdg_toplevel.move` and `.resize`. Until then the window has no frame there, and is moved with Super |
 | **Scaled screens** | `wp_fractional_scale` and `wp_viewporter`. Until then the desktop enlarges the window |
 | **Keyboards other than US** | Keys go by place. The letters on them are in the xkb keymap that Wayland sends and nobody here reads; setu sends none |
@@ -21,5 +21,5 @@
 
 ## To ask of setu
 
-- Keys while Ctrl is held, a title, a least size, the pointer leaving, cursors, a wheel in parts of a detent.
+- The other keys while Ctrl is held, a title, a least size, the pointer leaving, cursors, a wheel in parts of a detent.
 - To compile for Windows, even if all it does there is fail. Programs that have checks there must leave it out by a feature.

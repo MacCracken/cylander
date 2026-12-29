@@ -1,0 +1,398 @@
+# clipboard.tcyr — copy and paste, against the desktop of desk.cyr and against aethersafha's end of takhti.
+include "tests/desk.cyr"
+
+fn w(field) { return load64(T_WIN + field); }
+var g_text = 0;
+fn text_of(n) {
+    var i = 0;
+    while (i < n) { store8(g_text + i, 33 + (i * 7 + i / 90) % 90); i = i + 1; }
+    return g_text;
+}
+
+# The next event but motions and the like, within a second: its kind.
+fn next_paste(ev) {
+    var until = clock_now_ms() + 2600;
+    while (clock_now_ms() < until) {
+        var r = cyl_next(T_WIN, ev);
+        if (r < 0) { return r; }
+        if (r == 1 && cyl_event_kind(ev) == CYL_EV_PASTE) { return CYL_EV_PASTE; }
+        if (r == 0) { cyl_wait(T_WIN, 5); }
+    }
+    return 0;
+}
+fn turn(ms) {
+    var ev[72];
+    var until = clock_now_ms() + ms;
+    while (clock_now_ms() < until) { if (cyl_next(T_WIN, &ev) != 1) { cyl_wait(T_WIN, 3); } }
+    return 0;
+}
+fn says_text(obj, op, text) {
+    var m[80];
+    var k = strlen(text) + 1;
+    var pad = (k + 3) & (0 - 4);
+    memset(&m, 0, 80);
+    store32(&m, obj);
+    store32(&m + 4, ((12 + pad) << 16) | op);
+    store32(&m + 8, k);
+    memcpy(&m + 12, text, k);
+    return file_write(T_PIPE, &m, 12 + pad);
+}
+# Somebody else copies: an offer of these types, parted by "|", which becomes the clipboard.
+var g_offer = 0xFF000000;
+fn others(types) {
+    g_offer = g_offer + 1;
+    desk_says1(w(_CW_DATA), 0, g_offer);
+    var one[64];
+    while (load8(types) != 0) {
+        var n = 0;
+        while (load8(types) != 0 && load8(types) != 124) {
+            store8(&one + n, load8(types));
+            n = n + 1;
+            types = types + 1;
+        }
+        store8(&one + n, 0);
+        if (load8(types) == 124) { types = types + 1; }
+        says_text(g_offer, 0, &one);
+    }
+    desk_says1(w(_CW_DATA), 5, g_offer);
+    return turn(30);
+}
+fn fetched() {
+    store64(S + D_GOT_N, 0 - 1);
+    store64(S + D_WANT, 1);
+    var until = clock_now_ms() + 2000;
+    var ev[72];
+    while (load64(S + D_GOT_N) == 0 - 1 && clock_now_ms() < until) {
+        if (cyl_next(T_WIN, &ev) != 1) { cyl_wait(T_WIN, 3); }
+    }
+    return load64(S + D_GOT_N);
+}
+
+fn t_copy_on_wayland() {
+    desk_prepare();
+    desk_open(100, 100, 0, 0, CYL_CLIPBOARD);
+    assert_eq(cyl_has(T_WIN, CYL_HAS_CLIPBOARD), 1, "there is a clipboard");
+    assert_eq(cyl_can_paste(T_WIN), 0, "with nothing in it");
+    assert_eq(cyl_paste(T_WIN), 0, "so there is nothing to paste");
+    var ev[72];
+    desk_says3(w(_CW_KEYBOARD), 1, 5, w(_CW_SURFACE), 0);
+    desk_says4(w(_CW_KEYBOARD), 3, 4711, 1000, 46, 1);
+    turn(30);
+    assert_eq(cyl_copy(T_WIN, "a word", 6), 1, "copied");
+    turn(30);
+    assert(load64(S + D_OWNER) != 0, "it is offered");
+    assert_eq(load64(S + D_OWNER_SERIAL), 4711, "by the key that was pressed for it");
+    assert_eq(load64(S + D_TYPES), 3, "as three types");
+    assert_eq(fetched(), 6, "another program has it");
+    assert_eq(memeq(S + D_GOT, "a word", 6), 1, "as it was");
+    # As long as there can be, and twice, for it is given and not given away
+    text_of(65536);
+    assert_eq(cyl_copy(T_WIN, g_text, 65536), 1, "a long text");
+    turn(30);
+    assert_eq(fetched(), 65536, "all of it");
+    assert_eq(memeq(S + D_GOT, g_text, 65536), 1, "as it was");
+    assert_eq(fetched(), 65536, "and again");
+    assert_eq(cyl_copy(T_WIN, g_text, 65537), TAKHTI_TOO_LONG, "one byte more is too long");
+    assert_eq(cyl_copy(T_WIN, "a\xFF", 2), TAKHTI_NOT_TEXT, "and this is no text");
+    assert_eq(fetched(), 65536, "neither takes the place of what there is");
+    # Pasted where it was copied
+    assert_eq(cyl_can_paste(T_WIN), 1, "there is something now");
+    assert_eq(cyl_paste(T_WIN), 1, "its own text");
+    assert_eq(next_paste(&ev), CYL_EV_PASTE, "comes as any other");
+    assert_eq(cyl_event_value(&ev), 65536, "all of it");
+    assert_eq(memeq(cyl_pasted(T_WIN), g_text, 65536), 1, "as it was");
+    assert_eq(load8(cyl_pasted(T_WIN) + 65536), 0, "with a 0 behind it");
+    # Many copies in a row: the objects are given back.
+    var i = 0;
+    while (i < 300) { cyl_copy(T_WIN, "again", 5); if (i % 20 == 0) { turn(4); } i = i + 1; }
+    turn(30);
+    assert_lt(load64(S + D_IDS), 60, "ids are used again");
+    assert_eq(fetched(), 5, "and the last one is there");
+    assert_eq(cyl_copy(T_WIN, "", 0), 1, "nothing");
+    turn(30);
+    assert_eq(load64(S + D_OWNER), 0, "empties it");
+    assert_eq(cyl_paste(T_WIN), 0, "for this program too");
+    desk_stop();
+    return 0;
+}
+
+fn t_paste_on_wayland() {
+    var ev[72];
+    desk_prepare();
+    desk_open(100, 100, 0, 0, CYL_CLIPBOARD);
+    text_of(65536);
+    memcpy(S + D_PASTE, g_text, 65536);
+    store64(S + D_PASTE_N, 20);
+    others("image/png|text/plain|UTF8_STRING|text/plain;charset=utf-8|text/html");
+    assert_eq(cyl_can_paste(T_WIN), 1, "somebody has copied");
+    assert_eq(cyl_paste(T_WIN), 1, "it is asked for");
+    assert_eq(next_paste(&ev), CYL_EV_PASTE, "and comes");
+    assert_streq(S + D_ASKED_TYPE, "text/plain;charset=utf-8", "by the best of its types");
+    assert_eq(cyl_pasted_len(T_WIN), 20, "all of it");
+    assert_eq(memeq(cyl_pasted(T_WIN), g_text, 20), 1, "as it was");
+    assert_eq(load8(cyl_pasted(T_WIN) + 20), 0, "and no more");
+    store64(S + D_PASTE_N, 65536);
+    cyl_paste(T_WIN);
+    assert_eq(next_paste(&ev), CYL_EV_PASTE, "as long as there can be");
+    assert_eq(memeq(cyl_pasted(T_WIN), g_text, 65536), 1, "as it was");
+    others("text/plain|UTF8_STRING");
+    assert_eq(load64(S + D_ENDED), 1, "the offer before that is given back");
+    cyl_paste(T_WIN);
+    next_paste(&ev);
+    assert_streq(S + D_ASKED_TYPE, "UTF8_STRING", "of older programs the second best");
+    # Slowly, in between which the program does other things
+    store64(S + D_MODE_OF, 4);
+    store64(S + D_PASTE_N, 300);
+    cyl_paste(T_WIN);
+    assert(cyl_due(T_WIN) >= 0, "a loop of the program's own is told to look again");
+    assert_eq(next_paste(&ev), CYL_EV_PASTE, "slowly");
+    assert_eq(cyl_pasted_len(T_WIN), 300, "but all of it");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "and then there is nothing to look for");
+    # What is no text, too long, or never comes, does not come.
+    store64(S + D_MODE_OF, 3);
+    cyl_paste(T_WIN);
+    turn(60);
+    assert_eq(cyl_pasted_len(T_WIN), 0, "no text");
+    store64(S + D_MODE_OF, 2);
+    store64(S + D_PASTE_N, 65536);
+    cyl_paste(T_WIN);
+    turn(80);
+    assert_eq(cyl_pasted_len(T_WIN), 0, "too long");
+    store64(S + D_MODE_OF, 1);
+    var at = clock_now_ms();
+    cyl_paste(T_WIN);
+    assert_eq(next_paste(&ev), 0, "never");
+    assert_eq(w(_CW_PIPE), 0 - 1, "after two seconds it is given up");
+    assert(clock_now_ms() - at < 4000, "and nothing hung");
+    # Asked for twice: the second one counts, and comes once.
+    store64(S + D_MODE_OF, 0);
+    store64(S + D_PASTE_N, 9);
+    cyl_paste(T_WIN);
+    cyl_paste(T_WIN);
+    assert_eq(next_paste(&ev), CYL_EV_PASTE, "once");
+    turn(40);
+    assert_eq(cyl_next(T_WIN, &ev), 0, "and not twice");
+    # Pictures only
+    others("image/png|text/html");
+    assert_eq(cyl_can_paste(T_WIN), 0, "a picture is nothing here");
+    assert_eq(cyl_paste(T_WIN), 0, "and is not asked for");
+    desk_says1(w(_CW_DATA), 5, 0);
+    turn(30);
+    assert_eq(w(_CW_OFFER), 0, "an empty clipboard");
+    # Something is dragged across the window.
+    g_offer = g_offer + 1;
+    desk_says1(w(_CW_DATA), 0, g_offer);
+    says_text(g_offer, 0, "text/plain");
+    var x: i64[5];
+    x[0] = 9; x[1] = w(_CW_SURFACE); x[2] = 0; x[3] = 0; x[4] = g_offer;
+    desk_says(w(_CW_DATA), 1, &x, 5);
+    desk_says(w(_CW_DATA), 2, 0, 0);
+    turn(30);
+    assert_eq(cyl_can_paste(T_WIN), 0, "it is not the clipboard");
+    assert_eq(w(_CW_DRAGGED), 0, "and is given back");
+    # This program copies, then another one: its own text is not pasted any more.
+    cyl_copy(T_WIN, "mine", 4);
+    turn(20);
+    desk_says(w(_CW_SOURCE), 2, 0, 0);
+    others("text/plain;charset=utf-8");
+    store64(S + D_PASTE_N, 5);
+    cyl_paste(T_WIN);
+    next_paste(&ev);
+    assert_eq(cyl_pasted_len(T_WIN), 5, "the other's");
+    desk_stop();
+    return 0;
+}
+
+fn open_fds() {
+    var n = 0;
+    var i = 0;
+    while (i < 256) { if (syscall(SYS_FCNTL, i, 1, 0) >= 0) { n = n + 1; } i = i + 1; }
+    return n;
+}
+
+# Those who ask and then do not take it, and what is left of all that.
+fn t_bad_company() {
+    var before = open_fds();
+    desk_prepare();
+    desk_open(100, 100, 0, 0, CYL_CLIPBOARD);
+    text_of(65536);
+    cyl_copy(T_WIN, g_text, 65536);
+    turn(20);
+    store64(S + D_WANT, 2);
+    turn(60);
+    assert_eq(cyl_gone(T_WIN), 0, "a pipe that is closed at once does not end this program");
+    assert_eq(cyl__gives(T_WIN), 0, "and is forgotten");
+    # One that waited before, because the program holds it back itself, still waits: it is not ours to take.
+    var hold[8];
+    var held[8];
+    store64(&hold, 0x1000);
+    sys_sigprocmask(0, &hold, &held);
+    var ends[8];
+    sys_pipe(&ends);
+    sys_close(load32(&ends));
+    assert_eq(sys_write(load32(&ends + 4), "x", 1), 0 - 32, "the program writes into a broken pipe of its own");
+    sys_close(load32(&ends + 4));
+    store64(S + D_WANT, 2);
+    turn(60);
+    var by = sys_signalfd(0 - 1, &hold, 0x80800);
+    var took[128];
+    assert_eq(sys_read(by, &took, 128), 128, "the program's own signal is still there");
+    sys_close(by);
+    sys_sigprocmask(2, &held, 0);
+    # More who never read than there are places: the one that waited longest makes room.
+    var i = 0;
+    while (i < 6) { store64(S + D_WANT, 3); turn(20); i = i + 1; }
+    var fds: i64[4];
+    i = 0;
+    while (i < 4) { fds[i] = load64(T_WIN + _CW_GIVE_AT + 8 * i); i = i + 1; }
+    var oldest = 0;
+    i = 1;
+    while (i < 4) { if (fds[i] < fds[oldest]) { oldest = i; } i = i + 1; }
+    store64(S + D_WANT, 3);
+    turn(30);
+    i = 0;
+    while (i < 4) {
+        assert_eq(load64(T_WIN + _CW_GIVE_AT + 8 * i) != fds[i], i == oldest, "only the oldest makes room");
+        i = i + 1;
+    }
+    assert_eq(fetched(), 65536, "those who never read keep nobody else from it");
+    assert_eq(cyl__gives(T_WIN), 1, "though they are waited for");
+    assert(cyl_due(T_WIN) >= 0, "and the program's loop is told to look again");
+    turn(2300);
+    assert_eq(cyl__gives(T_WIN), 0, "and are given up");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "for good");
+    # A question for a text that this program has replaced meanwhile
+    store64(S + D_GOT_N, 0 - 1);
+    store64(S + D_WANT, 1);
+    sleep_ms(40);
+    cyl_copy(T_WIN, "newer", 5);
+    turn(60);
+    assert_eq(load64(S + D_GOT_N), 0, "is answered with nothing, and at once");
+    assert_eq(fetched(), 5, "the descriptors are still told apart");
+    desk_stop();
+    assert_eq(open_fds(), before, "no descriptor is left open");
+    # Without the flag there is none of this.
+    desk_prepare();
+    desk_open(100, 100, 0, 0, 0);
+    assert_eq(cyl_has(T_WIN, CYL_HAS_CLIPBOARD), 0, "a program that does not ask has none");
+    assert_eq(cyl_copy(T_WIN, "x", 1), TAKHTI_NONE, "to copy to");
+    assert_eq(cyl_paste(T_WIN), 0, "or to paste from");
+    desk_stop();
+    return 0;
+}
+
+# ---- aethersafha ----
+
+var A_FD = 0;                     # the desktop's side of the connection, and its clipboard
+var A_DESK = 0;
+
+fn a_open(flags) {
+    var s[8];
+    sys_socketpair(1, 5, 0, &s);
+    var c = alloc(SETU_C_SZ);
+    memset(c, 0, SETU_C_SZ);
+    store64(c + SETU_C_FD, load32(&s));
+    A_FD = load32(&s + 4);
+    A_DESK = takhti_desk_new();
+    T_WIN = cyl_open_over(CYL_SETU, c, "", "", 40, 30, 0, 0, flags);
+    setu_send(A_FD, setu_surface_created(6));
+    var px = cyl_pixels(T_WIN);
+    cyl_present(T_WIN);
+    a_turn(0);
+    return c;
+}
+# The desktop reads what there is and answers; then the program does.
+fn a_turn(n) {
+    var m[80];
+    var ev[72];
+    loop {
+        while (setu_poll_input(A_FD, &m) == 1) { takhti_desk_take(A_DESK, A_FD, &m, clock_now_ms()); }
+        if (n == 0) { return 0; }
+        if (cyl_next(T_WIN, &ev) == 1) { if (cyl_event_kind(&ev) == CYL_EV_PASTE) { return 1; } }
+        n = n - 1;
+    }
+    return 0;
+}
+
+fn t_on_aethersafha() {
+    var c = a_open(CYL_CLIPBOARD);
+    assert_eq(load64(c + SETU_C_FLAGS) & SETU_SURF_CLIPBOARD, SETU_SURF_CLIPBOARD, "it is asked for with the window");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_CLIPBOARD), 0, "an older desktop never says that there is one");
+    assert_eq(cyl_copy(T_WIN, "x", 1), TAKHTI_NONE, "and then there is none");
+    takhti_desk_focus(A_DESK, A_FD, 6);
+    a_turn(3);
+    assert_eq(cyl_has(T_WIN, CYL_HAS_CLIPBOARD), 1, "a new one does");
+    text_of(40000);
+    assert_eq(cyl_copy(T_WIN, g_text, 40000), 1, "copied");
+    a_turn(2000);
+    assert_eq(takhti_desk_bytes(A_DESK), 40000, "the desktop keeps it");
+    assert_eq(memeq(takhti_desk_text(A_DESK), g_text, 40000), 1, "as it was");
+    assert_eq(cyl_can_paste(T_WIN), 1, "there is something");
+    assert_eq(cyl_paste(T_WIN), 1, "it is asked for");
+    assert_eq(a_turn(3000), 1, "and comes as an event");
+    assert_eq(cyl_pasted_len(T_WIN), 40000, "all of it");
+    assert_eq(memeq(cyl_pasted(T_WIN), g_text, 40000), 1, "as it was");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "nothing is due after that");
+
+    # Ctrl with the keys of the clipboard, and what it says of Ctrl
+    var ev[72];
+    setu_send(A_FD, setu_input_focus(6, 1));
+    setu_send(A_FD, setu_input_key(6, 0xE0, 1));
+    setu_send(A_FD, setu_input_key(6, 0x06, 3));
+    setu_send(A_FD, setu_input_key(6, 0x06, 2));
+    setu_send(A_FD, setu_input_key(6, 0x05, 1));
+    while (cyl_next(T_WIN, &ev) == 1 && cyl_event_usage(&ev) != 0x06) { }
+    assert_eq(cyl_event_value(&ev), 1, "C is pressed");
+    assert_eq(cyl_event_mods(&ev), CYL_CTRL, "with Ctrl");
+    cyl_next(T_WIN, &ev);
+    assert_eq(cyl_event_value(&ev), 0, "let go");
+    assert_eq(cyl_event_mods(&ev), CYL_CTRL, "with Ctrl still");
+    cyl_next(T_WIN, &ev);
+    assert_eq(cyl_event_usage(&ev), 0x05, "a key that says nothing of Ctrl");
+    assert_eq(cyl_event_mods(&ev), 0, "tells that it is up, though its release was lost");
+    # And the other way round: the press was lost.
+    setu_send(A_FD, setu_input_key(6, 0x05, 0));
+    setu_send(A_FD, setu_input_key(6, 0x19, 3));
+    while (cyl_next(T_WIN, &ev) == 1 && cyl_event_usage(&ev) != 0x19) { }
+    assert_eq(cyl_event_mods(&ev), CYL_CTRL, "V with Ctrl, whose press was lost");
+
+    # A window that is closed right after a copy waits until the desktop has it.
+    text_of(9000);
+    cyl_copy(T_WIN, g_text, 9000);
+    var pid = sys_fork();
+    if (pid == 0) {
+        var m[80];
+        var until = clock_now_ms() + 2000;
+        while (takhti_desk_bytes(A_DESK) != 9000 && clock_now_ms() < until) {
+            if (setu_poll_input(A_FD, &m) == 1) { takhti_desk_take(A_DESK, A_FD, &m, clock_now_ms()); }
+            else { sleep_ms(1); }
+        }
+        sys_exit_group(takhti_desk_bytes(A_DESK) != 9000);
+    }
+    cyl_close(T_WIN);
+    var st[8];
+    store64(&st, 0);
+    sys_waitpid(pid, &st, 0);
+    assert_eq(load32(&st), 0, "the copy is kept");
+    sys_close(A_FD);
+    # Without the flag, a program sees what it always saw.
+    c = a_open(0);
+    assert_eq(load64(c + SETU_C_FLAGS), SETU_SURF_FULL_KEYS, "nothing is asked for");
+    assert_eq(cyl_copy(T_WIN, "x", 1), TAKHTI_NONE, "and nothing is there");
+    cyl_close(T_WIN);
+    sys_close(A_FD);
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    g_text = alloc(70000);
+    t_copy_on_wayland();
+    t_paste_on_wayland();
+    t_bad_company();
+    t_on_aethersafha();
+    if (assert_summary() != 0) { return 1; }
+    return 0;
+}
+var r = main();
+sys_exit_group(r);

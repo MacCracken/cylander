@@ -1,0 +1,337 @@
+# clipboard.cyr — copy and paste, on either desktop.
+#
+# On aethersafha it is takhti's: the desktop keeps the text, and it goes over the connection there is. On Wayland a
+# copy is an offer by the program that made it. Whoever pastes hands over a pipe, the program writes into it, and
+# with its end the text is gone, unless a clipboard manager has taken it. ⚠ So a program cannot promise there that
+# a copy stays.
+#
+# Text only, UTF-8 without a 0, and 64 KB of it at most, on Wayland as well (TAKHTI_MOST).
+
+#ifdef CYRIUS_TARGET_LINUX
+# How long a program at the other end of a pipe may do nothing before it is given up: it has hung, or it is this one's
+# partner in a joke.
+const _CYL_PIPE_MS = 2000;
+# How soon to look at a pipe again, which the desktop's connection says nothing about.
+const _CYL_PIPE_AGAIN_MS = 4;
+
+# The name of a type of text, the better the higher.
+fn cyl__type(i) {
+    if (i == 3) { return "text/plain;charset=utf-8"; }
+    if (i == 2) { return "UTF8_STRING"; }
+    return "text/plain";
+}
+
+# ---- descriptors that come beside the bytes ----
+
+# recvfrom, but for the descriptors: they are kept in the order they came, for the messages that say they have one.
+fn cyl__receive(win, p, n, flags): i64 {
+    var iov: i64[2];
+    iov[0] = p;
+    iov[1] = n;
+    var beside[256];
+    var m: i64[7];
+    m[0] = 0; m[1] = 0;
+    m[2] = &iov; m[3] = 1;
+    m[4] = &beside; m[5] = 256;
+    m[6] = 0;
+    var r = sys_recvmsg(load64(win + _CW_FD), &m, flags | 0x40000000);         # MSG_CMSG_CLOEXEC
+    if (r <= 0) { return r; }
+    # struct cmsghdr { size_t len; int level, type; } and the descriptors, one after the other at multiples of 8
+    var at = 0;
+    while (at + 16 <= m[5]) {
+        var len = load64(&beside + at);
+        if (len < 16 || at + len > m[5]) { break; }
+        if (load32(&beside + at + 8) == 1 && load32(&beside + at + 12) == 1) {
+            var k = 16;
+            while (k + 4 <= len) { cyl__fd_keep(win, load32(&beside + at + k)); k = k + 4; }
+        }
+        at = at + ((len + 7) & (0 - 8));
+    }
+    return r;
+}
+fn cyl__fd_keep(win, fd): i64 {
+    var n = load64(win + _CW_FDS_N);
+    if (n >= 32) { return sys_close(fd); }
+    store32(win + _CW_FDS + 4 * n, fd);
+    store64(win + _CW_FDS_N, n + 1);
+    return 0;
+}
+# The first of them, or -1.
+fn cyl__fd_take(win): i64 {
+    var n = load64(win + _CW_FDS_N);
+    if (n == 0) { return 0 - 1; }
+    var fd = load32(win + _CW_FDS);
+    var i = 1;
+    while (i < n) { store32(win + _CW_FDS + 4 * (i - 1), load32(win + _CW_FDS + 4 * i)); i = i + 1; }
+    store64(win + _CW_FDS_N, n - 1);
+    return fd;
+}
+fn cyl__fd_drop(win): i64 {
+    var fd = cyl__fd_take(win);
+    if (fd >= 0) { sys_close(fd); }
+    return 0;
+}
+
+# ---- what others offer ----
+
+# The seat's device, once there are the manager and the seat, in whatever order they were told of.
+fn cyl__data_begin(win): i64 {
+    if (load64(win + _CW_DATA_MANAGER) == 0 || load64(win + _CW_SEAT) == 0) { return 0; }
+    if (load64(win + _CW_DATA) != 0) { return 0; }
+    store64(win + _CW_DATA, cyl__id(win));
+    return cyl__ask2(win, load64(win + _CW_DATA_MANAGER), 1, load64(win + _CW_DATA), load64(win + _CW_SEAT));
+}
+
+# A message to the data device, or to one of the offers and sources: 1 when it was one of theirs.
+fn cyl__data_take(win, obj, op, a, n): i64 {
+    if (obj == load64(win + _CW_DATA)) {
+        if (op == 0 && n >= 4) {                                               # data_offer: what is described next
+            if (load64(win + _CW_COMING) != 0) { cyl__ask0(win, load64(win + _CW_COMING), 2); }
+            store64(win + _CW_COMING, load32(a));
+            store64(win + _CW_COMING_TYPE, 0);
+        }
+        if (op == 1 && n >= 20) {                                              # enter: it is dragged, by this offer
+            cyl__offer_end(win, _CW_DRAGGED);
+            store64(win + _CW_DRAGGED, load32(a + 16));
+            if (load32(a + 16) == load64(win + _CW_COMING)) { store64(win + _CW_COMING, 0); }
+        }
+        if (op == 2 || op == 4) { cyl__offer_end(win, _CW_DRAGGED); }          # leave, drop
+        if (op == 5 && n >= 4) {                                               # selection: this offer, or 0
+            cyl__offer_end(win, _CW_OFFER);
+            store64(win + _CW_OFFER_TYPE, 0);
+            if (load32(a) != 0 && load32(a) == load64(win + _CW_COMING)) {
+                store64(win + _CW_OFFER, load32(a));
+                store64(win + _CW_OFFER_TYPE, load64(win + _CW_COMING_TYPE));
+                store64(win + _CW_COMING, 0);
+            }
+        }
+        return 1;
+    }
+    if (obj == load64(win + _CW_COMING)) {
+        if (op == 0) {                                                         # offer: it can be had as this type
+            var i = 3;
+            while (i > load64(win + _CW_COMING_TYPE)) {
+                if (cyl__is_text(a, n, cyl__type(i)) == 1) { store64(win + _CW_COMING_TYPE, i); }
+                i = i - 1;
+            }
+        }
+        return 1;
+    }
+    if (obj == load64(win + _CW_OFFER) || obj == load64(win + _CW_DRAGGED)) { return 1; }
+    var is_old = 0;
+    var i = 0;
+    while (i < 4) { if (obj == load64(win + _CW_OLD + 8 * i)) { is_old = 1; } i = i + 1; }
+    if (obj != load64(win + _CW_SOURCE) && is_old == 0) { return 0; }
+    if (op == 1) {                                                             # send: write it into this pipe
+        var fd = cyl__fd_take(win);
+        if (fd < 0) { return 1; }
+        if (is_old) { sys_close(fd); return 1; }
+        cyl__give(win, fd);
+    }
+    if (op == 2 && is_old == 0) {                                              # cancelled: somebody else has copied
+        cyl__ask0(win, obj, 1);
+        store64(win + _CW_SOURCE, 0);
+    }
+    return 1;
+}
+fn cyl__offer_end(win, field): i64 {
+    if (load64(win + field) != 0) { cyl__ask0(win, load64(win + field), 2); }
+    return store64(win + field, 0);
+}
+# The desktop has forgotten an object: none of the old sources is asked for by that number any more.
+fn cyl__data_forget(win, id): i64 {
+    var i = 0;
+    while (i < 4) { if (load64(win + _CW_OLD + 8 * i) == id) { store64(win + _CW_OLD + 8 * i, 0); } i = i + 1; }
+    return 0;
+}
+
+# ---- giving ----
+
+# write(2), but a pipe whose reader has gone is an answer (EPIPE) and not the end of this process. The signal is
+# held back in this thread for as long as the call takes, and one that came of it is taken: what the program itself
+# has decided about SIGPIPE stays as it is, and one that was waiting before is still there.
+fn cyl__pipe_write(fd, buf, n): i64 {
+    var pending = 127;                                                         # rt_sigpending
+    #ifdef CYRIUS_ARCH_AARCH64
+    pending = 136;
+    #endif
+    var set[8];
+    var old[8];
+    var before[8];
+    store64(&set, 0x1000);
+    store64(&before, 0);
+    sys_sigprocmask(0, &set, &old);
+    syscall(pending, &before, 8);
+    var r = sys_write(fd, buf, n);
+    if (r == 0 - 32 && (load64(&before) & 0x1000) == 0) {
+        # ⚠ By a signalfd: rt_sigtimedwait is 137 on aarch64, and Cyrius 6.7.24 makes statfs of that number there.
+        var took[128];
+        var by = sys_signalfd(0 - 1, &set, 0x80800);                           # SFD_CLOEXEC, SFD_NONBLOCK
+        if (by >= 0) { sys_read(by, &took, 128); sys_close(by); }
+    }
+    sys_sigprocmask(2, &old, 0);
+    return r;
+}
+
+# Writes what was copied into a pipe, and what does not go in at once later. ⛔ The other end is any program: it
+# may have closed it, which would end this one by a signal, or read nothing, which would hold it up.
+fn cyl__give(win, fd): i64 {
+    sys_fcntl(fd, 4, 0x800);                                                   # F_SETFL, O_NONBLOCK
+    # A free place, or that of the one which has taken nothing for longest: those who never read keep nobody from it.
+    var at = 0;
+    var i = 0;
+    while (i < 4) {
+        if (load64(win + _CW_GIVE + 8 * i) < 0) { at = i; break; }
+        if (load64(win + _CW_GIVE_AT + 8 * i) < load64(win + _CW_GIVE_AT + 8 * at)) { at = i; }
+        i = i + 1;
+    }
+    if (load64(win + _CW_GIVE + 8 * at) >= 0) { sys_close(load64(win + _CW_GIVE + 8 * at)); }
+    store64(win + _CW_GIVE + 8 * at, fd);
+    store64(win + _CW_GIVE_N + 8 * at, 0);
+    store64(win + _CW_GIVE_AT + 8 * at, clock_now_ms() + _CYL_PIPE_MS);
+    return cyl__give_on(win);
+}
+fn cyl__give_on(win): i64 {
+    var i = 0;
+    var now = clock_now_ms();
+    while (i < 4) {
+        var fd = load64(win + _CW_GIVE + 8 * i);
+        while (fd >= 0) {
+            var from = load64(win + _CW_GIVE_N + 8 * i);
+            var left = load64(win + _CW_OWN_N) - from;
+            var r = 0;
+            if (left > 0) { r = cyl__pipe_write(fd, load64(win + _CW_OWN) + from, left); }
+            if (r > 0) {
+                store64(win + _CW_GIVE_N + 8 * i, from + r);
+                store64(win + _CW_GIVE_AT + 8 * i, now + _CYL_PIPE_MS);
+            }
+            # EAGAIN: there is no room now
+            if (r == 0 - 11 && now < load64(win + _CW_GIVE_AT + 8 * i)) { break; }
+            if (r <= 0) { sys_close(fd); fd = 0 - 1; store64(win + _CW_GIVE + 8 * i, fd); }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+fn cyl__gives(win): i64 {
+    var i = 0;
+    while (i < 4) { if (load64(win + _CW_GIVE + 8 * i) >= 0) { return 1; } i = i + 1; }
+    return 0;
+}
+
+fn cyl__wayland_copy(win, text, n): i64 {
+    if (load64(win + _CW_DATA) == 0 || load64(win + _CW_GONE) == 1) { return TAKHTI_NONE; }
+    # Those who take the last text still would get a mixture.
+    var i = 0;
+    while (i < 4) {
+        if (load64(win + _CW_GIVE + 8 * i) >= 0) { sys_close(load64(win + _CW_GIVE + 8 * i)); }
+        store64(win + _CW_GIVE + 8 * i, 0 - 1);
+        i = i + 1;
+    }
+    if (load64(win + _CW_OWN) == 0) {
+        store64(win + _CW_OWN, alloc(TAKHTI_MOST));
+        if (load64(win + _CW_OWN) == 0) { return TAKHTI_MEMORY; }
+    }
+    memcpy(load64(win + _CW_OWN), text, n);
+    store64(win + _CW_OWN_N, n);
+    var was = load64(win + _CW_SOURCE);
+    var source = 0;
+    if (n > 0) {
+        source = cyl__id(win);
+        cyl__ask1(win, load64(win + _CW_DATA_MANAGER), 0, source);             # create_data_source
+        i = 3;
+        while (i > 0) { cyl__end(win, cyl__text(win, cyl__begin(win, source, 0), cyl__type(i))); i = i - 1; }
+    }
+    cyl__ask2(win, load64(win + _CW_DATA), 1, source, load64(win + _CW_SERIAL));                   # set_selection
+    store64(win + _CW_SOURCE, source);
+    if (was != 0) {
+        # A question to it may be on its way, with a pipe that has to be closed.
+        var at = load64(win + _CW_OLD_AT);
+        store64(win + _CW_OLD + 8 * at, was);
+        store64(win + _CW_OLD_AT, (at + 1) & 3);
+        cyl__ask0(win, was, 1);
+    }
+    return 1;
+}
+
+# ---- taking ----
+
+fn cyl__wayland_paste(win): i64 {
+    if (load64(win + _CW_GONE) == 1) { return 0; }
+    if (cyl__paste_room(win) == 0) { return 0; }
+    if (load64(win + _CW_SOURCE) != 0) {
+        # To ask the desktop for it would be to wait for oneself.
+        memcpy(load64(win + _CW_PASTED), load64(win + _CW_OWN), load64(win + _CW_OWN_N));
+        return cyl__came(win, load64(win + _CW_OWN_N));
+    }
+    if (load64(win + _CW_OFFER) == 0 || load64(win + _CW_OFFER_TYPE) == 0) { return 0; }
+    cyl__paste_end(win);
+    var ends[8];
+    if (sys_pipe(&ends) < 0) { return 0; }
+    sys_fcntl(load32(&ends), 2, 1);                                            # F_SETFD, FD_CLOEXEC
+    sys_fcntl(load32(&ends + 4), 2, 1);
+    sys_fcntl(load32(&ends), 4, 0x800);                                        # F_SETFL, O_NONBLOCK
+    var k = cyl__text(win, cyl__begin(win, load64(win + _CW_OFFER), 1), cyl__type(load64(win + _CW_OFFER_TYPE)));
+    cyl__end_with(win, k, load32(&ends + 4));                                  # receive
+    sys_close(load32(&ends + 4));
+    store64(win + _CW_PIPE, load32(&ends));
+    store64(win + _CW_PIPE_N, 0);
+    store64(win + _CW_PIPE_AT, clock_now_ms() + _CYL_PIPE_MS);
+    return 1;
+}
+fn cyl__paste_end(win): i64 {
+    if (load64(win + _CW_PIPE) >= 0) { sys_close(load64(win + _CW_PIPE)); }
+    return store64(win + _CW_PIPE, 0 - 1);
+}
+# Reads what the pipe has, until its end. More than there is room for is refused as a whole.
+fn cyl__paste_on(win): i64 {
+    while (load64(win + _CW_PIPE) >= 0) {
+        var n = load64(win + _CW_PIPE_N);
+        var r = file_read(load64(win + _CW_PIPE), load64(win + _CW_PASTED) + n, TAKHTI_MOST + 1 - n);
+        if (r == 0 - 11) {
+            if (clock_now_ms() >= load64(win + _CW_PIPE_AT)) { cyl__paste_end(win); }
+            return 0;
+        }
+        if (r == 0) {
+            cyl__paste_end(win);
+            if (n > 0 && takhti_is_text(load64(win + _CW_PASTED), n) == 1) { return cyl__came(win, n); }
+            return 0;
+        }
+        if (r < 0 || n + r > TAKHTI_MOST) { cyl__paste_end(win); return 0; }
+        store64(win + _CW_PIPE_N, n + r);
+        store64(win + _CW_PIPE_AT, clock_now_ms() + _CYL_PIPE_MS);
+    }
+    return 0;
+}
+fn cyl__clip_close(win): i64 {
+    cyl__paste_end(win);
+    var i = 0;
+    while (i < 4) {
+        if (load64(win + _CW_GIVE + 8 * i) >= 0) { sys_close(load64(win + _CW_GIVE + 8 * i)); }
+        store64(win + _CW_GIVE + 8 * i, 0 - 1);
+        i = i + 1;
+    }
+    while (load64(win + _CW_FDS_N) > 0) { cyl__fd_drop(win); }
+    return 0;
+}
+#endif
+
+# Room for what is pasted and a 0 behind it: 1, or 0 when there is no memory.
+fn cyl__paste_room(win): i64 {
+    if (load64(win + _CW_PASTED) == 0) { store64(win + _CW_PASTED, alloc(TAKHTI_MOST + 8)); }
+    store64(win + _CW_PASTED_N, 0);
+    return load64(win + _CW_PASTED) != 0;
+}
+# `n` bytes of text are there: tells the program so.
+fn cyl__came(win, n): i64 {
+    store8(load64(win + _CW_PASTED) + n, 0);
+    store64(win + _CW_PASTED_N, n);
+    cyl__push(win, CYL_EV_PASTE, 0, n, 0, 0);
+    return 1;
+}
+fn cyl__setu_came(win): i64 {
+    var t = load64(win + _CW_CLIP);
+    if (cyl__paste_room(win) == 0) { return 0; }
+    memcpy(load64(win + _CW_PASTED), takhti_text(t), takhti_len(t));
+    return cyl__came(win, takhti_len(t));
+}

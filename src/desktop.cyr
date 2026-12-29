@@ -3,9 +3,9 @@
 # setu's client does the talking. What is here is what a window has besides: pixels to draw into, a frame that has to
 # wait, and the same events as elsewhere.
 #
-# ⚠ WHAT THIS DESKTOP DOES NOT HAVE (setu 0.9.2): a title of the program's own, a smallest size, a cursor but the
-# arrow, a sign that the pointer left, a wheel in parts of a detent, and any key while Ctrl is held. What is asked for
-# and cannot be had is passed over.
+# ⚠ WHAT THIS DESKTOP DOES NOT HAVE (setu 0.10.0): a title of the program's own, a smallest size, a cursor but the
+# arrow, a sign that the pointer left, a wheel in parts of a detent, and any key while Ctrl is held but C, X, V and A,
+# and those with CYL_CLIPBOARD only. What is asked for and cannot be had is passed over.
 
 # How long a frame that was not taken waits before it is offered again.
 var CYL_AGAIN_MS = 50;
@@ -23,6 +23,11 @@ fn cyl__setu_open(win, c): i64 {
     store64(win + _CW_MSG, setu_msg_new());
     # Releases too: they say when Shift goes up and when a key stops repeating.
     setu_client_request_keys(c);
+    if ((load64(win + _CW_FLAGS) & CYL_CLIPBOARD) != 0) {
+        setu_client_request_clipboard(c);
+        store64(win + _CW_CLIP, takhti_new());
+        if (load64(win + _CW_CLIP) == 0) { return CYL_ERR_MEMORY; }
+    }
     if (load64(win + _CW_MSG) == 0) { return CYL_ERR_MEMORY; }
     if (cyl__setu_room(win, load64(win + _CW_W), load64(win + _CW_H)) == 0) { return CYL_ERR_MEMORY; }
     return CYL_OK;
@@ -58,6 +63,11 @@ fn cyl__setu_read(win): i64 {
             return 0 - 1;
         }
         some = 1;
+        if (load64(win + _CW_CLIP) != 0) {
+            var clip = takhti_take(load64(win + _CW_CLIP), load64(win + _CW_CLIENT), m, clock_now_ms());
+            if (clip == TAKHTI_CAME) { cyl__setu_came(win); }
+            if (clip != TAKHTI_OTHER) { continue; }
+        }
         cyl__setu_take(win, setu_msg_kind(m), setu_msg_arg(m, 1), setu_msg_arg(m, 2));
     }
     return some;
@@ -76,16 +86,20 @@ fn cyl__setu_take(win, kind, a, b): i64 {
     if (kind == SETU_INPUT_FOCUS) { return cyl__focus(win, a != 0); }
     if (kind == SETU_INPUT_KEY) {
         if (a < 4 || a > 0xE7) { return 0; }
-        if (b == 1) {
+        var down = (b & SETU_KEY_DOWN) != 0;
+        if (down) {
             # The focus is told by its coming; a key says it as well.
             if (load64(win + _CW_FOCUS) == 0) { cyl__focus(win, 1); }
-            # No other key comes while Ctrl is held, so one that comes says that Ctrl is up, and its release was lost.
+            # A key that comes while Ctrl is held says so. One that does not say it tells that Ctrl is up, also when
+            # the release of Ctrl was lost.
             if (cyl__mod_of(a) == 0) {
-                store64(win + _CW_HELD, load64(win + _CW_HELD) & 0xEE);
+                var held = load64(win + _CW_HELD) & 0xEE;
+                if ((b & SETU_KEY_CTRL) != 0) { held = held | 1; }
+                store64(win + _CW_HELD, held);
                 cyl__mods_from_held(win);
             }
         }
-        return cyl__key(win, cyl_keycode(a), a, b == 1);
+        return cyl__key(win, cyl_keycode(a), a, down);
     }
     if (kind == SETU_INPUT_PTR_MOVE) {
         # There is no message for the pointer's coming.

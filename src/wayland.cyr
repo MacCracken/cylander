@@ -117,9 +117,7 @@ fn cyl__wayland_read(win, wait): i64 {
     var had = load64(win + _CW_IN_N);
     var flags = _CYL_DONT_WAIT;
     if (wait == 1) { flags = 0; }
-    # ⚠ Descriptors that come with a message, as a keyboard's layout does, are closed by the system: nobody asks for
-    # them.
-    var n = sys_recvfrom(load64(win + _CW_FD), load64(win + _CW_IN) + had, _CYL_READ - had, flags, 0, 0);
+    var n = cyl__receive(win, load64(win + _CW_IN) + had, _CYL_READ - had, flags);
     if (n == 0 - 11) { return 0; }
     if (n == 0 - 4) { if (wait == 1) { return 1; } return 0; }
     if (n <= 0) { cyl__lost(win); return 0 - 1; }
@@ -154,7 +152,7 @@ fn cyl__wayland_take(win, obj, op, a, n): i64 {
     if (obj == 0) { return 0; }
     if (obj == _CYL_DISPLAY) {
         if (op == 0) { return cyl__lost(win); }                                # error: it is always the end
-        if (op == 1 && n >= 4) { cyl__id_back(win, load32(a)); }
+        if (op == 1 && n >= 4) { cyl__data_forget(win, load32(a)); cyl__id_back(win, load32(a)); }
         return 0;
     }
     if (obj == load64(win + _CW_SYNC)) { store64(win + _CW_SYNC, 0); return 0; }
@@ -181,7 +179,7 @@ fn cyl__wayland_take(win, obj, op, a, n): i64 {
     if (obj == load64(win + _CW_SEAT)) { if (op == 0 && n >= 4) { cyl__wayland_seat(win, load32(a)); } return 0; }
     if (obj == load64(win + _CW_KEYBOARD)) { return cyl__wayland_keyboard(win, op, a, n); }
     if (obj == load64(win + _CW_POINTER)) { return cyl__wayland_pointer(win, op, a, n); }
-    return 0;
+    return cyl__data_take(win, obj, op, a, n);
 }
 
 # Whether the text at `a`, of `n` bytes that are there, is `want`.
@@ -208,6 +206,11 @@ fn cyl__wayland_global(win, a, n): i64 {
     if (cyl__is_text(text, n - 4, "xdg_wm_base") == 1) { cyl__wayland_bind(win, _CW_WM, name, "xdg_wm_base", has, 1); }
     if (cyl__is_text(text, n - 4, "wl_seat") == 1) {
         store64(win + _CW_SEAT_V, cyl__wayland_bind(win, _CW_SEAT, name, "wl_seat", has, 8));
+        cyl__data_begin(win);
+    }
+    if (cyl__is_text(text, n - 4, "wl_data_device_manager") == 1 && (load64(win + _CW_FLAGS) & CYL_CLIPBOARD) != 0) {
+        cyl__wayland_bind(win, _CW_DATA_MANAGER, name, "wl_data_device_manager", has, 3);
+        cyl__data_begin(win);
     }
     if (cyl__is_text(text, n - 4, "zxdg_decoration_manager_v1") == 1) {
         cyl__wayland_bind(win, _CW_DECORATION, name, "zxdg_decoration_manager_v1", has, 1);
@@ -260,11 +263,17 @@ fn cyl__wayland_seat(win, caps): i64 {
 }
 
 fn cyl__wayland_keyboard(win, op, a, n): i64 {
-    if (op == 1) { return cyl__focus(win, 1); }                                # enter
+    if (op == 0) { return cyl__fd_drop(win); }                                 # keymap: nobody reads it here
+    if (op == 1) {                                                             # enter
+        if (n >= 4) { store64(win + _CW_SERIAL, load32(a)); }
+        return cyl__focus(win, 1);
+    }
     if (op == 2) { return cyl__focus(win, 0); }                                # leave
     if (op == 3 && n >= 16) {                                                  # key: serial, time, key, state
         var state = load32(a + 12);
         if (state > 1) { return 0; }  # a repeat of the desktop's: we make our own
+        # Of what is pressed, not of what is let go: a copy says which of the user's acts it comes from.
+        if (state == 1) { store64(win + _CW_SERIAL, load32(a)); }
         return cyl__key(win, load32(a + 8), cyl_usage(load32(a + 8)), state);
     }
     if (op == 4 && n >= 16) {  # modifiers: serial, depressed, latched, locked
@@ -306,6 +315,7 @@ fn cyl__wayland_pointer(win, op, a, n): i64 {
     if (op == 1) { return cyl__wayland_inside(win, 0); }
     if (op == 2 && n >= 12) { return cyl__move(win, cyl__fixed(a + 4) >>> 8, cyl__fixed(a + 8) >>> 8); }
     if (op == 3 && n >= 16) {                                                  # button: serial, time, button, state
+        if (load32(a + 12) == 1) { store64(win + _CW_SERIAL, load32(a)); }
         # BTN_LEFT, _RIGHT, _MIDDLE, and of the two at the side BTN_SIDE and _EXTRA, or _BACK and _FORWARD
         var b = load32(a + 8);
         var code = 0;
@@ -509,6 +519,7 @@ fn cyl__wayland_present(win, x, y, w, h): i64 {
 }
 
 fn cyl__wayland_close(win): i64 {
+    cyl__clip_close(win);
     if (load64(win + _CW_MAP) != 0) { cyr_munmap(load64(win + _CW_MAP), load64(win + _CW_MAP_SIZE)); }
     store64(win + _CW_MAP, 0);
     if (load64(win + _CW_FD) >= 0) { sys_close(load64(win + _CW_FD)); }
