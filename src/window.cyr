@@ -28,6 +28,10 @@ enum CylFlag {
     CYL_NO_REPEAT = 2;
     # The program copies and pastes: cyl_copy, cyl_paste. aethersafha gives it Ctrl with C, X, V and A only then. 0.2.0
     CYL_CLIPBOARD = 4;
+    # The highest byte of a pixel is its alpha, and the others are multiplied by it already: 0xFF for all of them is a
+    # program that is opaque. aethersafha then puts the window on the screen by blending, which its graphics card does.
+    # On Wayland that byte is not read. 0.2.1
+    CYL_PREMULTIPLIED = 8;
 }
 
 enum CylCursor {
@@ -67,7 +71,7 @@ enum CylWindow {
     _CW_MIN_W = 56;
     _CW_MIN_H = 64;
     _CW_FLAGS = 72;
-    _CW_FOCUS = 80;
+    _CW_FOCUS = 80;                   # 1 with the keyboard, 0 without, -1 until the desktop has said
     _CW_CURSOR = 88;
     _CW_HELD = 96;                    # one bit for each modifier key
     _CW_MODS = 104;
@@ -157,7 +161,8 @@ enum CylWindow {
     _CW_GIVE_AT = 824;
     _CW_FDS = 856;                    # descriptors that came and were not taken yet, as 32-bit words, and how many
     _CW_FDS_N = 984;
-    CYL_WINDOW_SIZE = 992;
+    _CW_DOWN = 992;                   # one bit for each USB usage that is down
+    CYL_WINDOW_SIZE = 1024;
 }
 
 # A record with nothing in it, or 0.
@@ -172,6 +177,7 @@ fn cyl__new(desktop, w, h, flags): i64 {
     store64(win + _CW_FLAGS, flags);
     store64(win + _CW_Q, q);
     store64(win + _CW_FD, 0 - 1);
+    store64(win + _CW_FOCUS, 0 - 1);
     store64(win + _CW_REP_AFTER, 400);
     store64(win + _CW_REP_EVERY, 33);
     store64(win + _CW_DRAW, 0 - 1);
@@ -212,8 +218,20 @@ fn cyl__pop(win, out): i64 {
 
 # ---- keys ----
 
+# Whether the key of that usage was down before, and what it is from now on.
+fn cyl__down(win, usage, down): i64 {
+    if (usage < 1 || usage > 255) { return 0; }
+    var at = win + _CW_DOWN + 8 * (usage / 64);
+    var bit = 1 << (usage % 64);
+    var was = (load64(at) & bit) != 0;
+    if (down != 0) { store64(at, load64(at) | bit); } elif (was) { store64(at, load64(at) ^ bit); }
+    return was;
+}
+fn cyl__none_down(win): i64 { return memset(win + _CW_DOWN, 0, 32); }
+
 # A key went down or up: `usage` or `code` may be 0 for one the tables do not have.
 fn cyl__key(win, code, usage, down): i64 {
+    var was = cyl__down(win, usage, down);
     var bit = 0;
     if (cyl__mod_of(usage) != 0) {
         bit = 1 << (usage - 0xE0);
@@ -227,12 +245,17 @@ fn cyl__key(win, code, usage, down): i64 {
         if (load64(win + _CW_REP_CODE) == code) { store64(win + _CW_REP_CODE, 0); }
         return cyl__push(win, CYL_EV_KEY, code, 0, usage, 0);
     }
+    var value = 1;
     if (cyl__is_still(usage) == 0) {
+        # Pressed, and it was not let go: the desktop repeats it, or its release was lost. Enter, held down since before
+        # a question was asked, is no answer to it. A program that makes its own repeats has its own say.
+        # ⛔ By what is down and not by what repeats: cyl_forget ends the repeat, and the key is held all the same.
+        if (was && (load64(win + _CW_FLAGS) & CYL_NO_REPEAT) == 0) { value = 2; }
         store64(win + _CW_REP_CODE, code);
         store64(win + _CW_REP_KEY, usage);
         store64(win + _CW_REP_AT, clock_now_ms() + load64(win + _CW_REP_AFTER));
     }
-    return cyl__push(win, CYL_EV_KEY, code, 1, usage, 0);
+    return cyl__push(win, CYL_EV_KEY, code, value, usage, 0);
 }
 
 fn cyl__mods_from_held(win): i64 {
@@ -251,6 +274,7 @@ fn cyl__focus(win, has): i64 {
     store64(win + _CW_HELD, 0);
     store64(win + _CW_MODS, 0);
     store64(win + _CW_REP_CODE, 0);
+    cyl__none_down(win);
     if (load64(win + _CW_FOCUS) == has) { return 0; }
     store64(win + _CW_FOCUS, has);
     return cyl__push(win, CYL_EV_FOCUS, 0, has, 0, 0);

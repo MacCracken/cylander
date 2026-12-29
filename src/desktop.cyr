@@ -13,8 +13,18 @@ var CYL_AGAIN_MS = 50;
 # How long the first frame waits for the desktop to answer with a window. On Linux setu itself would wait for good.
 var CYL_FIRST_MS = 8000;
 
-# A buffer of this size is had on every AGNOS; a larger one only with memory of the graphics card.
+# A buffer of this size is had on every AGNOS; a larger one only with memory of the graphics card, and none is larger
+# than the second: AGNOS has no such buffer, and aethersafha ends a program on Linux that comes with one.
 const _CYL_SETU_SURE = 2097152;
+const _CYL_SETU_MOST = 33554432;
+
+# How many messages wait in a channel of AGNOS. One more, and the oldest is gone without a word. On Linux none is lost.
+#ifdef CYRIUS_TARGET_AGNOS
+var _CYL_RING = 64;
+#endif
+#ifndef CYRIUS_TARGET_AGNOS
+var _CYL_RING = 0;
+#endif
 
 fn cyl__setu_open(win, c): i64 {
     if (c == 0) { return CYL_ERR_CONNECT; }
@@ -23,13 +33,15 @@ fn cyl__setu_open(win, c): i64 {
     store64(win + _CW_MSG, setu_msg_new());
     # Releases too: they say when Shift goes up and when a key stops repeating.
     setu_client_request_keys(c);
+    if ((load64(win + _CW_FLAGS) & CYL_PREMULTIPLIED) != 0) { setu_client_request_premultiplied(c); }
     if ((load64(win + _CW_FLAGS) & CYL_CLIPBOARD) != 0) {
         setu_client_request_clipboard(c);
         store64(win + _CW_CLIP, takhti_new());
         if (load64(win + _CW_CLIP) == 0) { return CYL_ERR_MEMORY; }
     }
     if (load64(win + _CW_MSG) == 0) { return CYL_ERR_MEMORY; }
-    if (cyl__setu_room(win, load64(win + _CW_W), load64(win + _CW_H)) == 0) { return CYL_ERR_MEMORY; }
+    # A window that there is no buffer for would never be seen: it opens smaller.
+    if (cyl__setu_resize(win, load64(win + _CW_W), load64(win + _CW_H)) < 0) { return CYL_ERR_MEMORY; }
     return CYL_OK;
 }
 
@@ -54,23 +66,39 @@ fn cyl__setu_read(win): i64 {
     if (load64(win + _CW_GONE) == 1) { return 0 - 1; }
     var m = load64(win + _CW_MSG);
     var some = 0;
-    while (load64(win + _CW_Q_N) < _CYL_QUEUE - 8) {
+    while (load64(win + _CW_Q_N) < _CYL_QUEUE - 300) {
         var r = setu_client_poll_input(load64(win + _CW_CLIENT), m);
-        if (r == 0) { return some; }
+        if (r == 0) { break; }
         if (r < 0) {
             store64(win + _CW_GONE, 1);
-            if (some == 1) { return 1; }
+            if (some > 0) { return 1; }
             return 0 - 1;
         }
-        some = 1;
+        some = some + 1;
         if (load64(win + _CW_CLIP) != 0) {
             var clip = takhti_take(load64(win + _CW_CLIP), load64(win + _CW_CLIENT), m, clock_now_ms());
             if (clip == TAKHTI_CAME) { cyl__setu_came(win); }
             if (clip != TAKHTI_OTHER) { continue; }
         }
+        # What is said of another window is not for this one. A close ends the connection, whichever it names.
+        var id = setu_client_sid(load64(win + _CW_CLIENT));
+        if (id != 0 && setu_msg_arg(m, 0) != id && setu_msg_kind(m) != SETU_CLOSE) { continue; }
         cyl__setu_take(win, setu_msg_kind(m), setu_msg_arg(m, 1), setu_msg_arg(m, 2));
     }
-    return some;
+    # The channel was full, and a release may be among what it dropped.
+    if (_CYL_RING > 0 && some >= _CYL_RING) { cyl__let_go(win); }
+    return some > 0;
+}
+
+# Lets go of every key that is down. ⚠ One that is down in truth is let go of too and has to be pressed again: the
+# other way a letter would be typed for good.
+fn cyl__let_go(win): i64 {
+    var u = 1;
+    while (u <= 255) {
+        if ((load64(win + _CW_DOWN + 8 * (u / 64)) & (1 << (u % 64))) != 0) { cyl__key(win, cyl_keycode(u), u, 0); }
+        u = u + 1;
+    }
+    return 0;
 }
 
 # A coordinate that a window can have.
@@ -89,7 +117,7 @@ fn cyl__setu_take(win, kind, a, b): i64 {
         var down = (b & SETU_KEY_DOWN) != 0;
         if (down) {
             # The focus is told by its coming; a key says it as well.
-            if (load64(win + _CW_FOCUS) == 0) { cyl__focus(win, 1); }
+            if (load64(win + _CW_FOCUS) != 1) { cyl__focus(win, 1); }
             # A key that comes while Ctrl is held says so. One that does not say it tells that Ctrl is up, also when
             # the release of Ctrl was lost.
             if (cyl__mod_of(a) == 0) {
@@ -145,26 +173,32 @@ fn cyl__setu_present(win): i64 {
     return 0;
 }
 
+# By what both sides are to be multiplied, in 65536ths, so that a frame of w by h has `most` bytes at most.
+fn cyl__shrink(w, h, most): i64 {
+    if (4 * w * h <= most) { return 65536; }
+    var low = 0;
+    var high = 65536;
+    while (high - low > 1) {
+        var k = (low + high) / 2;
+        if (4 * (w * k / 65536) * (h * k / 65536) <= most) { low = k; } else { high = k; }
+    }
+    return low;
+}
+
 # The size asked for, or the largest of its shape that there is a buffer for. The desktop shows a smaller frame in the
 # window's corner.
 fn cyl__setu_resize(win, w, h): i64 {
-    if (4 * w * h > _CYL_SETU_SURE) {
-        var id = setu_buf_create(4 * w * h);
-        if (id > 0) { setu_buf_close(id); }
-        else {
-            # Both sides by one factor, as 65536ths
-            var low = 0;
-            var high = 65536;
-            while (high - low > 1) {
-                var k = (low + high) / 2;
-                if (4 * (w * k / 65536) * (h * k / 65536) <= _CYL_SETU_SURE) { low = k; } else { high = k; }
-            }
-            w = w * low / 65536;
-            h = h * low / 65536;
-            if (w < 1) { w = 1; }
-            if (h < 1) { h = 1; }
-        }
+    var k = cyl__shrink(w, h, _CYL_SETU_MOST);
+    var bytes = 4 * (w * k / 65536) * (h * k / 65536);
+    if (bytes > _CYL_SETU_SURE) {
+        # Whether there is one is only known by making it.
+        var id = setu_buf_create(bytes);
+        if (id > 0) { setu_buf_close(id); } else { k = cyl__shrink(w, h, _CYL_SETU_SURE); }
     }
+    w = w * k / 65536;
+    h = h * k / 65536;
+    if (w < 1) { w = 1; }
+    if (h < 1) { h = 1; }
     if (cyl__setu_room(win, w, h) == 0) { return 0 - 1; }
     store64(win + _CW_W, w);
     store64(win + _CW_H, h);

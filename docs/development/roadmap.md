@@ -2,9 +2,9 @@
 
 ## Not tried yet
 
-- On AGNOS, on aethersafha, and on a Wayland desktop with a screen. Hyprland 0.57 has no way to run without a seat, so the
-  check is against libwayland-server.
-- The applications themselves. Their needs were read from their sources: [adopting.md](../guides/adopting.md).
+- On AGNOS outside of QEMU, and on a Wayland desktop with a screen and a person at it. Hyprland without a screen is what the
+  applications ran on.
+- cyrius-doom, whose needs were only read from its source: [adopting.md](../guides/adopting.md).
 
 ## Missing
 

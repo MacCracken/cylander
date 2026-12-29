@@ -52,7 +52,8 @@ fn cyl_desktop(): i64 {
 # the name the desktop knows the program by, that of its .desktop file. The window is not to get smaller than min_w by
 # min_h, 0 for no such size; a desktop may do so all the same, and then the program is not told. `flags` are of
 # CylFlag.
-# ⚠ The desktop may give another size at once: ask cyl_width and cyl_height.
+# ⚠ The desktop may give another size at once, and AGNOS without memory of a graphics card has room for 2 MB of pixels
+# and no more: ask cyl_width and cyl_height.
 fn cyl_open(desktop, title, app_id, w, h, min_w, min_h, flags): i64 {
     if (desktop == CYL_ANY) { desktop = cyl_desktop(); }
     var win = cyl__prepare(desktop, w, h, min_w, min_h, flags);
@@ -112,7 +113,7 @@ fn cyl_height(win): i64  { return load64(win + _CW_H); }
 # @public — 1 once the desktop is gone; nothing works any more but cyl_close.
 fn cyl_gone(win): i64    { return load64(win + _CW_GONE); }
 # @public — 1 while the window has the keyboard.
-fn cyl_focused(win): i64 { return load64(win + _CW_FOCUS); }
+fn cyl_focused(win): i64 { return load64(win + _CW_FOCUS) == 1; }
 # @public — what is held now, a CylMod mask.
 fn cyl_mods(win): i64    { return load64(win + _CW_MODS); }
 # @public — a descriptor that is readable when cyl_next may have something, for a program that waits for others as
@@ -153,7 +154,7 @@ fn cyl_next(win, ev): i64 {
 }
 
 # @public — the milliseconds until something is due that no message brings, a repeat or a frame to be offered again:
-# 0 for now, -1 for nothing.
+# 0 at once, -1 for nothing.
 fn cyl_due(win): i64 {
     var now = clock_now_ms();
     var due = cyl__repeat_in(win, now);
@@ -274,10 +275,22 @@ fn cyl_has(win, what): i64 {
     return wayland;
 }
 
-# @public — drop the events that wait and the repeat of a held key: for a program that was busy, or asks something,
-# and does not want what was typed before.
+# @public — drop what was typed and clicked and waits, and the repeat of a held key: for a program that was busy, or
+# asks something, and does not want the answer to come from before. A close, a new size and the keyboard's coming and
+# going stay. ⚠ What the desktop has said and nobody has read is not among it: cyl_next until it is not 1 comes first.
 fn cyl_forget(win): i64 {
-    store64(win + _CW_Q_N, 0);
+    var ev[72];
+    var n = load64(win + _CW_Q_N);
+    # Each once from the front, and those that stay to the end again: their order is kept.
+    while (n > 0) {
+        cyl__pop(win, &ev);
+        n = n - 1;
+        var kind = load64(&ev + CYL_E_KIND);
+        if (kind == CYL_EV_KEY || kind == CYL_EV_BUTTON || kind == CYL_EV_WHEEL || kind == CYL_EV_WHEEL_H) { continue; }
+        var at = (load64(win + _CW_Q_FROM) + load64(win + _CW_Q_N)) % _CYL_QUEUE;
+        memcpy(load64(win + _CW_Q) + at * CYL_EVENT_SIZE, &ev, CYL_EVENT_SIZE);
+        store64(win + _CW_Q_N, load64(win + _CW_Q_N) + 1);
+    }
     store64(win + _CW_REP_CODE, 0);
     return 0;
 }

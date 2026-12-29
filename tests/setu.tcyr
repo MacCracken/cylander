@@ -144,6 +144,13 @@ fn t_frames() {
     # Without graphics memory, as on AGNOS in a machine that is not real: the largest of the shape that is sure
     cyl__setu_resize(T_WIN, 1000, 500);
     assert_eq(cyl_width(T_WIN), 1000, "on Linux there is room for any");
+    # aethersafha takes 32 MB at most, and ends the program for more.
+    cyl__setu_resize(T_WIN, 7680, 4320);
+    assert(4 * cyl_width(T_WIN) * cyl_height(T_WIN) <= 33554432, "but no frame that the desktop would not take");
+    assert(4 * cyl_width(T_WIN) * cyl_height(T_WIN) > 33000000, "and not much less than it does");
+    assert_eq(cyl_width(T_WIN) * 9 / cyl_height(T_WIN), 16, "in the shape that was asked for");
+    cyl__setu_resize(T_WIN, 3840, 2160);
+    assert_eq(cyl_width(T_WIN), 3840, "4K is within it");
     cyl_set_title(T_WIN, "x");
     cyl_set_cursor(T_WIN, CYL_CURSOR_TEXT);
     says(setu_close(9));
@@ -221,6 +228,193 @@ fn t_input() {
     return 0;
 }
 
+# As on AGNOS without a graphics card: there are small buffers and no large ones.
+fn t_no_large_buffer() {
+    var next = setu_buf_create(16);
+    assert(next > 0, "the number of the next buffer");
+    var name = alloc(64);
+    var i = 1;
+    while (i <= SETU_BUF_CREATE_TRIES) {
+        setu_buf_path(next + i, name);
+        sys_close(sys_open(name, O_WRONLY | O_CREAT | O_TRUNC, 0x180));
+        i = i + 1;
+    }
+    start(1000, 600, 0, 0, 0);
+    var w = cyl_width(T_WIN);
+    var h = cyl_height(T_WIN);
+    i = 1;
+    while (i <= SETU_BUF_CREATE_TRIES) { setu_buf_close(next + i); i = i + 1; }
+    setu_buf_close(next);
+    assert(4 * w * h <= 2097152, "a window that is too large for a buffer opens smaller");
+    assert(4 * w * h > 2080000, "by no more than it has to");
+    assert_eq(w * 6 / h, 10, "and in its shape");
+    assert_eq(show(0x77), 0, "so it can be shown");
+    assert(seen(D_COMMITS, 1), "and is");
+    assert_eq(load64(S + D_W), w, "at that size");
+    stop();
+    return 0;
+}
+
+# A channel of AGNOS drops its oldest message when it is full, and that may be a release.
+fn t_lost_release() {
+    var ev[72];
+    start(300, 200, 0, 0, 0);
+    show(1);
+    says(setu_input_key(9, 0xE1, 1));
+    says(setu_input_key(9, 4, 1));
+    assert_eq(next(&ev), CYL_EV_FOCUS, "the keyboard");
+    next(&ev);
+    assert_eq(next(&ev), CYL_EV_KEY, "a letter is held, with Shift");
+    assert_eq(cyl_mods(T_WIN), CYL_SHIFT, "as it is");
+    _CYL_RING = 64;
+    var i = 0;
+    # One at a time: the desktop here passes on what it finds in the pipe as one message.
+    while (i < 63) { says(setu_input_ptr_move(9, i, 5)); sleep_ms(5); i = i + 1; }
+    sleep_ms(50);
+    while (next(&ev) != CYL_EV_MOTION) { }
+    assert_eq(cyl_mods(T_WIN), CYL_SHIFT, "a channel that was nearly full has lost nothing");
+    i = 0;
+    while (i < 64) { says(setu_input_ptr_move(9, i, 6)); sleep_ms(5); i = i + 1; }
+    sleep_ms(50);
+    # What repeats comes first, in whatever number.
+    var r = next(&ev);
+    while (r == CYL_EV_KEY && cyl_event_value(&ev) == 2) { r = next(&ev); }
+    assert_eq(r, CYL_EV_MOTION, "after a full one");
+    assert_eq(next(&ev), CYL_EV_KEY, "the letter");
+    assert_eq(cyl_event_usage(&ev), 4, "that was held");
+    assert_eq(cyl_event_value(&ev), 0, "is let go");
+    assert_eq(next(&ev), CYL_EV_KEY, "and Shift");
+    assert_eq(cyl_event_usage(&ev), 0xE1, "as a key of its own");
+    assert_eq(cyl_event_value(&ev), 0, "too");
+    assert_eq(cyl_event_mods(&ev), 0, "so nothing is held");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "and nothing repeats");
+    _CYL_RING = 0;
+    stop();
+    return 0;
+}
+
+# Whatever is said of another surface.
+fn t_another() {
+    var ev[72];
+    start(300, 200, 0, 0, 0);
+    show(1);
+    says(setu_configure(8, 40, 50, 0));
+    says(setu_input_focus(8, 1));
+    says(setu_input_key(8, 4, 1));
+    says(setu_input_ptr_move(8, 5, 6));
+    says(setu_input_ptr_btn(8, 1, 1));
+    says(setu_input_ptr_scroll(8, 1));
+    says(setu_input_key(9, 5, 1));
+    assert_eq(next(&ev), CYL_EV_FOCUS, "a key of this window's says that it has the keyboard");
+    assert_eq(next(&ev), CYL_EV_KEY, "and is the first thing");
+    assert_eq(cyl_event_usage(&ev), 5, "that was for it");
+    stop();
+    return 0;
+}
+
+# A window that opens behind another is told so.
+fn t_behind() {
+    var ev[72];
+    start(50, 50, 0, 0, 0);
+    show(1);
+    assert_eq(cyl_focused(T_WIN), 0, "nothing was said of the keyboard");
+    says(setu_input_focus(9, 0));
+    assert_eq(next(&ev), CYL_EV_FOCUS, "another window has it");
+    assert_eq(cyl_event_value(&ev), 0, "is an event");
+    says(setu_input_focus(9, 0));
+    says(setu_input_focus(9, 1));
+    assert_eq(next(&ev), CYL_EV_FOCUS, "once");
+    assert_eq(cyl_event_value(&ev), 1, "until it comes");
+    assert_eq(cyl_focused(T_WIN), 1, "which can be asked");
+    stop();
+    return 0;
+}
+
+# What was typed is dropped and what the desktop wants is not.
+fn t_forget() {
+    var ev[72];
+    start(300, 200, 0, 0, 0);
+    show(1);
+    says(setu_input_key(9, 40, 1));
+    says(setu_configure(9, 500, 400, 0));
+    says(setu_input_ptr_btn(9, 1, 1));
+    says(setu_input_ptr_scroll(9, 1));
+    says(setu_close(9));
+    says(setu_input_key(9, 41, 1));
+    sleep_ms(60);
+    # The first tells of the keyboard; the others were read with it.
+    assert_eq(next(&ev), CYL_EV_FOCUS, "everything was read");
+    cyl_forget(T_WIN);
+    assert_eq(next(&ev), CYL_EV_CLOSE, "keys, buttons and the wheel are forgotten, a close is not");
+    assert_eq(next(&ev), CYL_EV_RESIZE, "nor is a new size");
+    assert_eq(cyl_event_x(&ev), 500, "which is still that");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "and no key repeats");
+    # One that was told of and not taken out yet is kept as well.
+    says(setu_configure(9, 600, 400, 0));
+    sleep_ms(30);
+    cyl__setu_read(T_WIN);
+    cyl__tell_size(T_WIN);
+    cyl_forget(T_WIN);
+    assert_eq(next(&ev), CYL_EV_RESIZE, "also when it was in the queue");
+    assert_eq(cyl_event_x(&ev), 600, "with its width");
+    stop();
+    return 0;
+}
+
+# A held Enter must not answer the question that it opened, whoever repeats it.
+fn t_pressed_twice() {
+    var ev[72];
+    start(300, 200, 0, 0, 0);
+    show(1);
+    says(setu_input_key(9, 40, 1));
+    says(setu_input_key(9, 40, 1));
+    sleep_ms(30);
+    next(&ev);
+    next(&ev);
+    assert_eq(cyl_event_value(&ev), 1, "Enter is pressed");
+    assert_eq(next(&ev), CYL_EV_KEY, "and again, with no release between");
+    assert_eq(cyl_event_value(&ev), 2, "which is a repeat");
+    # As a program does that asks something now
+    cyl_forget(T_WIN);
+    says(setu_input_key(9, 40, 1));
+    assert_eq(next(&ev), CYL_EV_KEY, "after what was typed is forgotten");
+    assert_eq(cyl_event_value(&ev), 2, "it is still held, and no answer");
+    says(setu_input_key(9, 40, 0));
+    says(setu_input_key(9, 40, 1));
+    sleep_ms(30);
+    while (next(&ev) == CYL_EV_KEY && cyl_event_value(&ev) == 2) { }
+    assert_eq(cyl_event_value(&ev), 0, "let go");
+    next(&ev);
+    assert_eq(cyl_event_value(&ev), 1, "it is a press once more");
+    stop();
+    start(300, 200, 0, 0, CYL_NO_REPEAT);
+    show(1);
+    says(setu_input_key(9, 40, 1));
+    says(setu_input_key(9, 40, 1));
+    sleep_ms(30);
+    next(&ev);
+    next(&ev);
+    next(&ev);
+    assert_eq(cyl_event_value(&ev), 1, "a program that makes its own repeats gets what was sent");
+    stop();
+    return 0;
+}
+
+fn t_premultiplied() {
+    start(20, 20, 0, 0, CYL_PREMULTIPLIED);
+    show(0xFF112233);
+    assert(seen(D_COMMITS, 1), "a frame with alpha");
+    assert_eq(load64(S + D_FLAGS), SETU_SURF_FULL_KEYS | SETU_SURF_PREMULTIPLIED, "is said to have it");
+    assert_eq(load64(S + D_PIXEL), 0xFF112233, "and has");
+    stop();
+    start(20, 20, 0, 0, 0);
+    show(0x112233);
+    seen(D_COMMITS, 1);
+    assert_eq(load64(S + D_FLAGS), SETU_SURF_FULL_KEYS, "nothing is said for a program that does not ask");
+    stop();
+    return 0;
+}
+
 # A desktop that hangs with the socket full: presents are kept and offered again, and come when it wakes.
 fn t_owed_frame() {
     var ev[72];
@@ -276,6 +470,13 @@ fn main() {
     t_none();
     t_frames();
     t_input();
+    t_no_large_buffer();
+    t_lost_release();
+    t_premultiplied();
+    t_another();
+    t_behind();
+    t_forget();
+    t_pressed_twice();
     t_owed_frame();
     if (assert_summary() != 0) { return 1; }
     return 0;

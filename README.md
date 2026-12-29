@@ -39,6 +39,7 @@ loop {
 | Title, cursor (arrow, text, hand, none) | yes | no |
 | Copy and paste of text, with `CYL_CLIPBOARD` | yes, as long as the window is there | yes, and the desktop keeps it |
 | A frame with a title bar | where the desktop draws one | yes |
+| Pixels with an alpha of their own, with `CYL_PREMULTIPLIED` | no | yes |
 
 `cyl_has` answers for what one of them lacks. Where a program is started is found out by `cyl_open`: AGNOS is
 aethersafha; on Linux `$SETU_SOCKET` names an aethersafha, and anything else is Wayland.
@@ -48,6 +49,9 @@ aethersafha; on Linux `$SETU_SOCKET` names an aethersafha, and anything else is 
 - A desktop is not trusted. Every length and size is checked before it is used, and noise is one of the tests.
 - A desktop that hangs or dies does not hang the program. What cannot be sent within 2 seconds ends the window, and
   `cyl_next` answers -1.
+- A window that there is no buffer for opens smaller, in its shape, and so does a new size. AGNOS without the memory of a
+  graphics card has 2 MB for a frame, and aethersafha takes 32 MB at most.
+- A key whose release is lost in a full channel of AGNOS is let go of, and does not repeat for good.
 - A frame that is on the screen is never drawn into: there are two, and `cyl_pixels` is 0 while the desktop has both.
 - A program that asks for what was copied and never takes it, or closes the pipe, holds up nothing and ends nothing.
 - A frame, an event and a new size on Wayland cost the heap nothing.
@@ -83,7 +87,7 @@ modules = ["dist/takhti.cyr"]
 
 [deps.cylander]
 git = "https://github.com/MacCracken/cylander.git"
-tag = "0.2.0"
+tag = "0.2.1"
 modules = ["dist/cylander.cyr"]
 ```
 
@@ -95,11 +99,11 @@ modules = ["dist/cylander.cyr"]
 
 ## Checks
 
-`bash scripts/gates.sh`, about 20 seconds: 404 assertions on x86_64 and again on aarch64 under qemu, against two small
+`bash scripts/gates.sh`, about 20 seconds: 456 assertions on x86_64 and again on aarch64 under qemu, against two small
 desktops written for it; and the demo against a desktop made of libwayland-server, which takes every request apart
 itself, at seat versions 1, 5 and 9.
 
-**It has not been run on AGNOS, on aethersafha, or on a Wayland desktop with a screen.** The build for AGNOS is
-checked, and its transport is setu's.
+Run on 2026-12-29 in puka, jalwa and thoth on Hyprland 0.57.2 without a screen, and in those, crab and abacus on aethersafha
+0.18.7 on AGNOS 1.59.0 in QEMU. **It has not been run on a machine of its own or on a Wayland desktop with a screen.**
 
 GPL-3.0-only.
