@@ -1,0 +1,284 @@
+# setu.tcyr — the window on aethersafha's protocol, against a small desktop in a process of its own.
+#
+# setu is the same on Linux and AGNOS but for its transport, so what is checked here is all but that. The desktop is
+# made of setu's own functions: that library has tests of its own, and what is checked here is what cylander makes of
+# it.
+include "lib/assert.cyr"
+include "src/lib.cyr"
+
+enum Saw {
+    D_COMMITS = 0;
+    D_W = 8;
+    D_H = 16;
+    D_PIXEL = 24;
+    D_PIXEL2 = 32;
+    D_FLAGS = 40;
+    D_BYE = 48;
+    D_DEAF = 56;
+}
+var S = 0;
+var T_PIPE = 0;
+var T_PID = 0;
+var T_WIN = 0;
+
+fn serve(listener, pipe) {
+    var fd = 0 - 1;
+    while (fd < 0) { fd = setu_accept(listener); if (fd < 0) { sleep_ms(1); } }
+    var m = setu_msg_new();
+    var buf = 0;
+    var w = 0;
+    var h = 0;
+    var px = alloc(4 * 1024 * 1024);
+    loop {
+        # No longer than this is what the test says kept waiting
+        var there = 0;
+        if (load64(S + D_DEAF) == 0) { there = fd_wait_ready(fd, 0, 2); } else { sleep_ms(2); }
+        if (fd_wait_ready(pipe, 0, 0) != 0) {
+            var more[4096];
+            var k = file_read(pipe, &more, 4096);
+            if (k <= 0) { sys_exit_group(0); }
+            file_write(fd, &more, k);
+        }
+        if (there != 0) {
+            if (setu_read_msg(fd, m) < 0) { store64(S + D_BYE, 1); sys_exit_group(0); }
+            var kind = setu_msg_kind(m);
+            if (kind == SETU_CREATE_SURFACE) {
+                store64(S + D_FLAGS, setu_msg_arg(m, 2));
+                setu_send(fd, setu_surface_created(9));
+            }
+            if (kind == SETU_ATTACH) { w = setu_msg_arg(m, 1); h = setu_msg_arg(m, 2); buf = setu_msg_arg(m, 5); }
+            if (kind == SETU_COMMIT) {
+                setu_buf_read(buf, px, 4 * w * h);
+                store64(S + D_W, w);
+                store64(S + D_H, h);
+                store64(S + D_PIXEL, load32(px));
+                store64(S + D_PIXEL2, load32(px + 4 * (w * h - 1)));
+                store64(S + D_COMMITS, load64(S + D_COMMITS) + 1);
+            }
+        }
+    }
+    return 0;
+}
+
+fn start(w, h, min_w, min_h, flags) {
+    memset(S, 0, 4096);
+    var path = "build/desk.sock";
+    sys_unlink(path);
+    var l = setu_listen(path);
+    var p[8];
+    sys_pipe(&p);
+    var pid = sys_fork();
+    if (pid == 0) { sys_close(load32(&p + 4)); serve(l, load32(&p)); }
+    sys_close(load32(&p));
+    T_PIPE = load32(&p + 4);
+    T_PID = pid;
+    T_WIN = cyl_open_over(CYL_SETU, setu_client_connect(path), "A title", "an.app", w, h, min_w, min_h, flags);
+    sys_close(l);
+    sys_unlink(path);
+    return T_WIN;
+}
+fn stop() {
+    var st[8];
+    cyl_close(T_WIN);
+    seen(D_BYE, 1);
+    sys_close(T_PIPE);
+    sys_kill(T_PID, 9);
+    return sys_waitpid(T_PID, &st, 0);
+}
+fn says(m) {
+    var b[128];
+    var n = setu_encode(m, &b, 128);
+    return file_write(T_PIPE, &b, n);
+}
+fn next(ev) {
+    var until = clock_now_ms() + 1000;
+    while (clock_now_ms() < until) {
+        var r = cyl_next(T_WIN, ev);
+        if (r == 1) { return cyl_event_kind(ev); }
+        if (r < 0) { return r; }
+        cyl_wait(T_WIN, 20);
+    }
+    return 0;
+}
+fn seen(what, n) {
+    var until = clock_now_ms() + 1000;
+    while (load64(S + what) < n && clock_now_ms() < until) { sleep_ms(1); }
+    return load64(S + what) >= n;
+}
+fn show(color) {
+    var px = cyl_pixels(T_WIN);
+    var i = 0;
+    while (i < cyl_width(T_WIN) * cyl_height(T_WIN)) { store32(px + 4 * i, color); i = i + 1; }
+    return cyl_present(T_WIN);
+}
+
+fn t_frames() {
+    var ev[72];
+    assert(start(300, 200, 120, 80, 0) != 0, "a window");
+    assert_eq(cyl_on(T_WIN), CYL_SETU, "on setu");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_CTRL), 0, "which keeps the keys with Ctrl");
+    assert_eq(cyl_has(T_WIN, CYL_STAYS), 1, "and the window, when the program is gone");
+    assert_eq(show(0x123456), 0, "a frame");
+    assert(seen(D_COMMITS, 1), "arrives");
+    assert_eq(load64(S + D_W), 300, "in its width");
+    assert_eq(load64(S + D_PIXEL), 0x123456, "with its pixels");
+    assert_eq(load64(S + D_PIXEL2), 0x123456, "to the last");
+    assert((load64(S + D_FLAGS) & SETU_SURF_FULL_KEYS) != 0, "releases were asked for before the first");
+    assert_eq(load32(cyl_pixels(T_WIN)), 0x123456, "what was drawn stays");
+    assert_eq(cyl_shown(T_WIN), 1, "and nothing is owed");
+    says(setu_configure(9, 640, 480, 0));
+    assert_eq(next(&ev), CYL_EV_RESIZE, "a new size");
+    assert_eq(cyl_event_x(&ev), 640, "wide");
+    assert_eq(cyl_event_y(&ev), 480, "high");
+    assert_eq(cyl_width(T_WIN), 300, "not before it is taken");
+    assert_eq(cyl_resize(T_WIN), 0, "taken");
+    assert_eq(cyl_width(T_WIN), 640, "it is");
+    show(0x42);
+    assert(seen(D_COMMITS, 2), "a frame of it");
+    assert_eq(load64(S + D_W), 640, "in its width");
+    says(setu_configure(9, 40, 0 - 7, 0));
+    says(setu_configure(9, 40, 90, 0));
+    assert_eq(next(&ev), CYL_EV_RESIZE, "a small one, after one that cannot be");
+    assert_eq(cyl_event_x(&ev), 120, "is no less than the least");
+    assert_eq(cyl_event_y(&ev), 90, "as high as asked");
+    # Without graphics memory, as on AGNOS in a machine that is not real: the largest of the shape that is sure
+    cyl__setu_resize(T_WIN, 1000, 500);
+    assert_eq(cyl_width(T_WIN), 1000, "on Linux there is room for any");
+    cyl_set_title(T_WIN, "x");
+    cyl_set_cursor(T_WIN, CYL_CURSOR_TEXT);
+    says(setu_close(9));
+    assert_eq(next(&ev), CYL_EV_CLOSE, "a close");
+    stop();
+    assert_eq(load64(S + D_BYE), 1, "and the end");
+    return 0;
+}
+
+fn t_input() {
+    var ev[72];
+    start(300, 200, 0, 0, 0);
+    show(1);
+    says(setu_input_focus(9, 1));
+    assert_eq(next(&ev), CYL_EV_FOCUS, "the keyboard comes");
+    says(setu_input_key(9, 0xE1, 1));
+    says(setu_input_key(9, 4, 1));
+    assert_eq(next(&ev), CYL_EV_KEY, "Shift");
+    assert_eq(cyl_event_code(&ev), 42, "by Linux's number");
+    assert_eq(next(&ev), CYL_EV_KEY, "a letter");
+    assert_eq(cyl_event_usage(&ev), 4, "A by its usage");
+    assert_eq(cyl_event_code(&ev), 30, "and by Linux's number");
+    assert_eq(cyl_event_mods(&ev), CYL_SHIFT, "with Shift");
+    assert_eq(next(&ev), CYL_EV_KEY, "held");
+    assert_eq(cyl_event_value(&ev), 2, "it repeats here too");
+    says(setu_input_key(9, 4, 0));
+    says(setu_input_key(9, 0xE1, 0));
+    while (next(&ev) == CYL_EV_KEY && cyl_event_value(&ev) == 2) { }
+    assert_eq(cyl_event_value(&ev), 0, "let go");
+    next(&ev);
+    assert_eq(cyl_event_mods(&ev), 0, "and Shift too");
+    # The release of Ctrl gets lost when the desktop takes a key for itself. The next key tells.
+    says(setu_input_key(9, 0xE0, 1));
+    says(setu_input_key(9, 5, 1));
+    next(&ev);
+    assert_eq(cyl_event_mods(&ev), CYL_CTRL, "Ctrl");
+    next(&ev);
+    assert_eq(cyl_event_mods(&ev), 0, "is up when another key comes");
+    says(setu_input_focus(9, 0));
+    while (next(&ev) == CYL_EV_KEY) { }
+    assert_eq(cyl_event_kind(&ev), CYL_EV_FOCUS, "the keyboard goes");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "with what was held");
+    # The pointer
+    says(setu_input_ptr_move(9, 20, 30));
+    assert_eq(next(&ev), CYL_EV_POINTER, "the pointer comes with its first motion");
+    assert_eq(cyl_event_x(&ev), 20, "at its place");
+    assert_eq(next(&ev), CYL_EV_MOTION, "and that");
+    assert_eq(cyl_event_y(&ev), 30, "is told as well");
+    says(setu_input_ptr_btn(9, 2, 1));
+    assert_eq(next(&ev), CYL_EV_BUTTON, "a button");
+    assert_eq(cyl_event_code(&ev), 2, "the right one");
+    assert_eq(cyl_event_value(&ev), 1, "down");
+    says(setu_input_ptr_scroll(9, 0 - 2));
+    assert_eq(next(&ev), CYL_EV_WHEEL, "the wheel");
+    assert_eq(cyl_event_value(&ev), 0 - 240, "two detents towards the user");
+    assert_eq(cyl_event_px(&ev), 0 - 2 * 15 * 256, "as far as on Wayland");
+    says(setu_input_ptr_btn(9, 77, 1));
+    says(setu_input_key(9, 0x7FFFFFFF, 1));
+    says(setu_input_ptr_move(9, 0 - 5, 1 << 40));
+    assert_eq(next(&ev), CYL_EV_MOTION, "what cannot be is passed over");
+    assert_eq(cyl_event_x(&ev), 0, "or put where it can");
+    assert_eq(cyl_event_y(&ev), CYL_SIDE_MAX, "at the edge");
+    # The desktop dies: its last words, then the end.
+    says(setu_input_key(9, 6, 1));
+    sleep_ms(50);
+    sys_kill(T_PID, 9);
+    var r = next(&ev);
+    assert_eq(r, CYL_EV_FOCUS, "a key says that the keyboard is here");
+    r = next(&ev);
+    assert_eq(cyl_event_usage(&ev), 6, "the key");
+    while (r == CYL_EV_KEY) { r = next(&ev); }
+    assert_eq(r, 0 - 1, "then the desktop is gone");
+    assert_eq(cyl_present(T_WIN), 0 - 1, "and there is nobody to show anything to");
+    stop();
+    return 0;
+}
+
+# A desktop that hangs with the socket full: presents are kept and offered again, and come when it wakes.
+fn t_owed_frame() {
+    var ev[72];
+    start(20, 20, 0, 0, 0);
+    show(1);
+    seen(D_COMMITS, 1);
+    store64(S + D_DEAF, 1);
+    sleep_ms(40);
+    var i = 0;
+    var at = clock_now_ms();
+    while (cyl_shown(T_WIN) == 1 && i < 100000) { assert_quiet(show(2)); i = i + 1; }
+    assert_eq(cyl_shown(T_WIN), 0, "a frame is owed");
+    assert_lt(clock_now_ms() - at, 5000, "and nothing hangs");
+    assert(cyl_due(T_WIN) >= 0, "it is due soon");
+    assert(cyl_due(T_WIN) <= CYL_AGAIN_MS, "enough");
+    show(0xC0FFEE);
+    store64(S + D_DEAF, 0);
+    i = 0;
+    while (cyl_shown(T_WIN) == 0 && i < 500) { cyl_wait(T_WIN, 50); cyl_next(T_WIN, &ev); i = i + 1; }
+    assert_eq(cyl_shown(T_WIN), 1, "it is taken when the desktop reads again");
+    i = 0;
+    while (load64(S + D_PIXEL) != 0xC0FFEE && i < 1000) { sleep_ms(1); i = i + 1; }
+    assert_eq(load64(S + D_PIXEL), 0xC0FFEE, "the last one that was drawn");
+    stop();
+    return 0;
+}
+fn assert_quiet(r) { if (r != 0) { return assert_eq(r, 0, "a present that waits is no failure"); } return 0; }
+
+fn t_none() {
+    assert_eq(cyl_open_over(CYL_SETU, 0, "", "", 5, 5, 0, 0, 0), 0, "no connection, no window");
+    assert_eq(cyl_error(), CYL_ERR_CONNECT, "and why");
+    assert(strlen(cyl_error_text()) > 10, "in words");
+    # A desktop that takes the connection and never says a word: the first frame gives up.
+    CYL_FIRST_MS = 100;
+    var path = "build/mute.sock";
+    sys_unlink(path);
+    var l = setu_listen(path);
+    T_WIN = cyl_open_over(CYL_SETU, setu_client_connect(path), "", "", 5, 5, 0, 0, 0);
+    var at = clock_now_ms();
+    assert_lt(show(1), 0, "no answer, no frame");
+    assert_lt(clock_now_ms() - at, 3000, "and no waiting for good");
+    assert_eq(cyl_gone(T_WIN), 1, "the desktop counts as gone");
+    CYL_FIRST_MS = 8000;
+    cyl_close(T_WIN);
+    sys_close(l);
+    sys_unlink(path);
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    S = cyr_mmap(0, 4096, 3, 0x21, 0 - 1, 0);
+    t_none();
+    t_frames();
+    t_input();
+    t_owed_frame();
+    if (assert_summary() != 0) { return 1; }
+    return 0;
+}
+var r = main();
+sys_exit_group(r);

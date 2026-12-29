@@ -1,0 +1,61 @@
+# keys.tcyr — the two numbers of a key, against pairs copied from the two standards by hand: the USB HID Usage
+# Tables 1.5, chapter 10, and Linux's input-event-codes.h.
+include "lib/assert.cyr"
+include "src/lib.cyr"
+
+fn pair(usage, code, name) {
+    assert_eq(cyl_keycode(usage), code, name);
+    return assert_eq(cyl_usage(code), usage, name);
+}
+
+fn main() {
+    alloc_init();
+    pair(0x04, 30, "A");
+    pair(0x1D, 44, "Z");
+    pair(0x1E, 2, "1");
+    pair(0x27, 11, "0");
+    pair(0x28, 28, "Enter");
+    pair(0x29, 1, "Esc");
+    pair(0x2A, 14, "Backspace");
+    pair(0x2B, 15, "Tab");
+    pair(0x2C, 57, "Space");
+    pair(0x3A, 59, "F1");
+    pair(0x45, 88, "F12");
+    pair(0x4A, 102, "Home");
+    pair(0x4C, 111, "Delete");
+    pair(0x4F, 106, "Right");
+    pair(0x50, 105, "Left");
+    pair(0x51, 108, "Down");
+    pair(0x52, 103, "Up");
+    pair(0x58, 96, "keypad Enter");
+    pair(0x59, 79, "keypad 1");
+    pair(0x62, 82, "keypad 0");
+    pair(0xE0, 29, "left Ctrl");
+    pair(0xE1, 42, "left Shift");
+    pair(0xE4, 97, "right Ctrl");
+    pair(0xE6, 100, "right Alt");
+    pair(0xE7, 126, "right Super");
+    # The key left of Enter has two usages, of which a keyboard has one, and Linux makes the same of both.
+    pair(0x31, 43, "backslash");
+    assert_eq(cyl_keycode(0x32), 43, "the same key of a European keyboard");
+    # Every other goes both ways, and what is none is 0.
+    var u = 0 - 3;
+    var n = 0;
+    var wrong = 0;
+    while (u < 70000) {
+        var c = cyl_keycode(u);
+        if (c != 0) { n = n + 1; if (cyl_usage(c) != u && u != 0x32) { wrong = wrong + 1; } }
+        if (u > 0xE7 && c != 0) { wrong = wrong + 1; }
+        u = u + 1;
+    }
+    assert(n > 100, "more than a hundred keys");
+    assert_eq(wrong, 0, "each has one number of either kind");
+    assert_eq(cyl_usage(0 - 1), 0, "no key");
+    assert_eq(cyl_usage(1 << 40), 0, "nor this");
+    assert_eq(cyl__mod_of(0xE5), CYL_SHIFT, "right Shift is Shift");
+    assert_eq(cyl__mod_of(0x04), 0, "A is no modifier");
+    if (assert_summary() != 0) { return 1; }
+    return 0;
+}
+var r = main();
+sys_exit_group(r);

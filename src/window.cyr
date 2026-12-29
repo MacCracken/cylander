@@ -34,6 +34,15 @@ enum CylCursor {
     CYL_CURSOR_NONE  = 3;
 }
 
+# What cyl_has is asked.
+enum CylHas {
+    CYL_HAS_CTRL   = 1;               # keys come while Ctrl is held: aethersafha keeps every one of them
+    CYL_HAS_TITLE  = 2;               # cyl_set_title is seen
+    CYL_HAS_CURSOR = 3;               # cyl_set_cursor is seen
+    CYL_HAS_LEAVE  = 4;               # it is told when the pointer leaves
+    CYL_STAYS      = 5;               # the last frame stays when the program has ended, until the user closes it
+}
+
 # The longest side a window may have.
 const CYL_SIDE_MAX = 16384;
 
@@ -225,8 +234,8 @@ fn cyl__repeat_in(win, now): i64 {
     return left;
 }
 
-# Puts a repeat that is due into the queue. ⚠ One, however long it has been: a program that was busy for a second is not
-# to get thirty at once.
+# Puts a repeat that is due into the queue. ⚠ One, however long it has been: a program that was busy for a second is
+# not to get thirty at once.
 fn cyl__repeat(win, now): i64 {
     if (cyl__repeat_in(win, now) != 0) { return 0; }
     store64(win + _CW_REP_AT, now + load64(win + _CW_REP_EVERY));

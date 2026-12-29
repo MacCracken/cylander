@@ -34,8 +34,8 @@ fn cyl_error_text(): i64 {
 
 fn cyl__failed(why): i64 { _cyl_error = why; return 0; }
 
-# @public — which desktop cyl_open would take: on AGNOS setu. On Linux setu when $SETU_SOCKET names one, else Wayland. 0
-# where there is neither.
+# @public — which desktop cyl_open would take: on AGNOS setu. On Linux setu when $SETU_SOCKET names one, else
+# Wayland. 0 where there is neither.
 fn cyl_desktop(): i64 {
     #ifdef CYRIUS_TARGET_AGNOS
     return CYL_SETU;
@@ -48,9 +48,9 @@ fn cyl_desktop(): i64 {
     return CYL_ANY;
 }
 
-# @public — a window of w by h, or 0; cyl_error says why. `desktop` is CYL_ANY, or the one it has to be. `app_id` is the
-# name the desktop knows the program by, that of its .desktop file. The window is not to get smaller than min_w by min_h,
-# 0 for no such size; a desktop may do so all the same, and then the program is not told. `flags` are of CylFlag.
+# @public — a window of w by h, or 0; cyl_error says why. `desktop` is CYL_ANY, or the one it has to be. `app_id` is
+# the name the desktop knows the program by, that of its .desktop file. The window is not to get smaller than min_w by
+# min_h, 0 for no such size; a desktop may do so all the same, and then the program is not told. `flags` are of CylFlag.
 # ⚠ The desktop may give another size at once: ask cyl_width and cyl_height.
 fn cyl_open(desktop, title, app_id, w, h, min_w, min_h, flags): i64 {
     if (desktop == CYL_ANY) { desktop = cyl_desktop(); }
@@ -75,7 +75,8 @@ fn cyl__prepare(desktop, w, h, min_w, min_h, flags): i64 {
     if (desktop != CYL_WAYLAND && desktop != CYL_SETU) { return cyl__failed(CYL_ERR_NO_DESKTOP); }
     if (w < min_w) { w = min_w; }
     if (h < min_h) { h = min_h; }
-    if (w < 1 || w > CYL_SIDE_MAX || h < 1 || h > CYL_SIDE_MAX || min_w < 0 || min_h < 0) { return cyl__failed(CYL_ERR_ARGUMENT); }
+    if (min_w < 0 || min_h < 0) { return cyl__failed(CYL_ERR_ARGUMENT); }
+    if (w < 1 || w > CYL_SIDE_MAX || h < 1 || h > CYL_SIDE_MAX) { return cyl__failed(CYL_ERR_ARGUMENT); }
     var win = cyl__new(desktop, w, h, flags);
     if (win == 0) { return cyl__failed(CYL_ERR_MEMORY); }
     store64(win + _CW_MIN_W, min_w);
@@ -90,8 +91,8 @@ fn cyl__opened(win, why): i64 {
     return 0;
 }
 
-# @public — the connection a window is made over, when a program has one already: a descriptor for CYL_WAYLAND, a client of
-# setu's for CYL_SETU. It belongs to the window from here on, also when there is none.
+# @public — the connection a window is made over, when a program has one already: a descriptor for CYL_WAYLAND, a
+# client of setu's for CYL_SETU. It belongs to the window from here on, also when there is none.
 fn cyl_open_over(desktop, connection, title, app_id, w, h, min_w, min_h, flags): i64 {
     var win = cyl__prepare(desktop, w, h, min_w, min_h, flags);
     if (win == 0) { return 0; }
@@ -113,8 +114,8 @@ fn cyl_gone(win): i64    { return load64(win + _CW_GONE); }
 fn cyl_focused(win): i64 { return load64(win + _CW_FOCUS); }
 # @public — what is held now, a CylMod mask.
 fn cyl_mods(win): i64    { return load64(win + _CW_MODS); }
-# @public — a descriptor that is readable when cyl_next may have something, for a program that waits for others as well. ⚠ It is
-# not all there is to wait for: no longer than cyl_due.
+# @public — a descriptor that is readable when cyl_next may have something, for a program that waits for others as
+# well. ⚠ It is not all there is to wait for: no longer than cyl_due.
 fn cyl_fd(win): i64      { return load64(win + _CW_FD); }
 
 # ---- events ----
@@ -145,8 +146,8 @@ fn cyl_next(win, ev): i64 {
     return cyl__pop(win, ev);
 }
 
-# @public — the milliseconds until something is due that no message brings, a repeat or a frame to be offered again: 0 for
-# now, -1 for nothing.
+# @public — the milliseconds until something is due that no message brings, a repeat or a frame to be offered again:
+# 0 for now, -1 for nothing.
 fn cyl_due(win): i64 {
     var now = clock_now_ms();
     var due = cyl__repeat_in(win, now);
@@ -158,8 +159,8 @@ fn cyl_due(win): i64 {
     return due;
 }
 
-# @public — waits until cyl_next may have something, or `ms` milliseconds, -1 for as long as it takes. 1, or 0 when the time
-# passed.
+# @public — waits until cyl_next may have something, or `ms` milliseconds, -1 for as long as it takes. 1, or 0 when
+# the time passed.
 fn cyl_wait(win, ms): i64 {
     if (load64(win + _CW_Q_N) > 0 || load64(win + _CW_GONE) == 1) { return 1; }
     var due = cyl_due(win);
@@ -179,8 +180,8 @@ fn cyl_wait(win, ms): i64 {
 
 # ---- pixels ----
 
-# @public — where to draw the next frame: rows of cyl_width pixels of 0x00RRGGBB in 32 bits, one behind the other. 0 when
-# there is no place now, because the desktop still reads both frames before; cyl_wait ends when there is.
+# @public — where to draw the next frame: rows of cyl_width pixels of 0x00RRGGBB in 32 bits, one behind the other. 0
+# when there is no place now, because the desktop still reads both frames before; cyl_wait ends when there is.
 # ⚠ Good until cyl_present or cyl_resize. What is in it is anything, unless the window was opened with CYL_KEEP.
 fn cyl_pixels(win): i64 {
     if (load64(win + _CW_GONE) == 1) { return 0; }
@@ -191,8 +192,8 @@ fn cyl_pixels(win): i64 {
     return 0;
 }
 
-# @public — 1 when the frame before was shown: a program that draws all the time waits for that, and so draws as often as the
-# screen does.
+# @public — 1 when the frame before was shown: a program that draws all the time waits for that, and so draws as
+# often as the screen does.
 fn cyl_shown(win): i64 { return load64(win + _CW_FRAME) == 0 && load64(win + _CW_OWED) == 0; }
 
 # @public — show what was drawn, all of it or a part that changed. 0, or below 0 when there is nobody to show it to.
@@ -206,9 +207,9 @@ fn cyl_present_part(win, x, y, w, h): i64 {
     return 0 - 1;
 }
 
-# @public — take the size that the last CYL_EV_RESIZE asked for. 0, and cyl_width and cyl_height are new and so are the
-# pixels; or -1 with everything as it was, when there is no memory. ⚠ On AGNOS without memory of a graphics card it may be
-# a smaller one of the same shape.
+# @public — take the size that the last CYL_EV_RESIZE asked for. 0, and cyl_width and cyl_height are new and so are
+# the pixels; or -1 with everything as it was, when there is no memory. ⚠ On AGNOS without memory of a graphics card
+# it may be a smaller one of the same shape.
 fn cyl_resize(win): i64 {
     var w = load64(win + _CW_ASK_W);
     var h = load64(win + _CW_ASK_H);
@@ -246,6 +247,22 @@ fn cyl_set_cursor(win, cursor): i64 {
     #ifdef CYRIUS_TARGET_LINUX
     if (load64(win + _CW_DESKTOP) == CYL_WAYLAND) { return cyl__wayland_cursor(win); }
     #endif
+    return 0;
+}
+
+# @public — whether the desktop does something that not all of them do, one of CylHas: 1 or 0.
+fn cyl_has(win, what): i64 {
+    var wayland = load64(win + _CW_DESKTOP) == CYL_WAYLAND;
+    if (what == CYL_STAYS) { return wayland == 0; }
+    if (what < CYL_HAS_CTRL || what > CYL_STAYS) { return 0; }
+    return wayland;
+}
+
+# @public — drop the events that wait and the repeat of a held key: for a program that was busy, or asks something,
+# and does not want what was typed before.
+fn cyl_forget(win): i64 {
+    store64(win + _CW_Q_N, 0);
+    store64(win + _CW_REP_CODE, 0);
     return 0;
 }
 

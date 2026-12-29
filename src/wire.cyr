@@ -1,6 +1,6 @@
 # wire.cyr — messages of Wayland's wire format, put together and sent.
 #
-# A message is words of 32 bits in the machine's order: the object, then the length in bytes and the request or event,
+# A message is words of 32 bits in the machine's order: the obj, then the length in bytes and the request or event,
 # then the arguments. A text is its length with its NUL, the bytes, and padding to a word. A descriptor is not in the
 # bytes at all but goes beside them (SCM_RIGHTS).
 
@@ -8,9 +8,9 @@ fn cyl__pad(n): i64 { return (n + 3) & (0 - 4); }
 
 # Requests are built in the window's own buffer: cyl__begin, then arguments, then cyl__end sends it. Arguments go to
 # where the length so far says.
-fn cyl__begin(win, object, op): i64 {
+fn cyl__begin(win, obj, op): i64 {
     var out = load64(win + _CW_OUT);
-    store32(out, object);
+    store32(out, obj);
     store32(out + 4, op);
     return 8;
 }
@@ -83,10 +83,10 @@ fn cyl__lost(win): i64 {
 }
 
 # Requests with no argument, and with one word.
-fn cyl__ask0(win, object, op): i64 { return cyl__end(win, cyl__begin(win, object, op)); }
-fn cyl__ask1(win, object, op, a): i64 { return cyl__end(win, cyl__word(win, cyl__begin(win, object, op), a)); }
-fn cyl__ask2(win, object, op, a, b): i64 {
-    return cyl__end(win, cyl__word(win, cyl__word(win, cyl__begin(win, object, op), a), b));
+fn cyl__ask0(win, obj, op): i64 { return cyl__end(win, cyl__begin(win, obj, op)); }
+fn cyl__ask1(win, obj, op, a): i64 { return cyl__end(win, cyl__word(win, cyl__begin(win, obj, op), a)); }
+fn cyl__ask2(win, obj, op, a, b): i64 {
+    return cyl__end(win, cyl__word(win, cyl__word(win, cyl__begin(win, obj, op), a), b));
 }
 
 # ---- the ids of objects, which the client gives ----
@@ -104,7 +104,7 @@ fn cyl__id(win): i64 {
     return n;
 }
 
-# The desktop has forgotten the object, so its id is free. Every frame takes one: without this they would run out one day.
+# The desktop has forgotten the obj, so its id is free. Every frame takes one: without this they would run out one day.
 fn cyl__id_back(win, id): i64 {
     if (id < 2 || id >= load64(win + _CW_NEXT_ID)) { return 0; }
     var n = load64(win + _CW_FREE_N);

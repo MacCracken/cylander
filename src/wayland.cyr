@@ -1,10 +1,10 @@
 # wayland.cyr — the window on a Wayland desktop.
 #
 # Requests and events are named by their numbers in wayland.xml, xdg-shell.xml, xdg-decoration-unstable-v1.xml and
-# cursor-shape-v1.xml, of wayland 1.24 and wayland-protocols 1.45.
+# cursor-shape-v1.xml, of wayland 1.26 and wayland-protocols 1.50.
 #
-# ⛔ WHAT THE DESKTOP SENDS IS NOT TRUSTED. A message is taken only when it is whole, and an argument is read only when the
-# message is long enough to have it.
+# ⛔ WHAT THE DESKTOP SENDS IS NOT TRUSTED. A message is taken only when it is whole, and an argument is read only
+# when the message is long enough to have it.
 #ifdef CYRIUS_TARGET_LINUX
 
 const _CYL_DISPLAY = 1;               # the object every connection begins with
@@ -36,7 +36,10 @@ fn cyl__wayland_connect(): i64 {
     if (given != 0) {
         var fd = 0;
         var i = 0;
-        while (load8(given + i) >= 48 && load8(given + i) <= 57 && i < 6) { fd = fd * 10 + load8(given + i) - 48; i = i + 1; }
+        while (load8(given + i) >= 48 && load8(given + i) <= 57 && i < 6) {
+            fd = fd * 10 + load8(given + i) - 48;
+            i = i + 1;
+        }
         if (i > 0 && load8(given + i) == 0) { return fd; }
     }
     var addr[110];
@@ -57,14 +60,16 @@ fn cyl__wayland_open(win, fd, title, app_id): i64 {
     store64(win + _CW_IN, alloc(_CYL_READ));
     store64(win + _CW_OUT, alloc(_CYL_SEND));
     store64(win + _CW_FREE, alloc(8 * _CYL_FREE_IDS));
-    if (load64(win + _CW_IN) == 0 || load64(win + _CW_OUT) == 0 || load64(win + _CW_FREE) == 0) { return CYL_ERR_MEMORY; }
+    if (load64(win + _CW_IN) == 0 || load64(win + _CW_OUT) == 0) { return CYL_ERR_MEMORY; }
+    if (load64(win + _CW_FREE) == 0) { return CYL_ERR_MEMORY; }
     store64(win + _CW_NEXT_ID, 2);
 
     # What there is
     store64(win + _CW_REGISTRY, cyl__id(win));
     cyl__ask1(win, _CYL_DISPLAY, 1, load64(win + _CW_REGISTRY));               # wl_display.get_registry
     if (cyl__wayland_round(win) == 0) { return CYL_ERR_REFUSED; }
-    if (load64(win + _CW_COMPOSITOR) == 0 || load64(win + _CW_SHM) == 0 || load64(win + _CW_WM) == 0) { return CYL_ERR_REFUSED; }
+    if (load64(win + _CW_COMPOSITOR) == 0 || load64(win + _CW_SHM) == 0) { return CYL_ERR_REFUSED; }
+    if (load64(win + _CW_WM) == 0) { return CYL_ERR_REFUSED; }
 
     # The window
     store64(win + _CW_SURFACE, cyl__id(win));
@@ -112,7 +117,8 @@ fn cyl__wayland_read(win, wait): i64 {
     var had = load64(win + _CW_IN_N);
     var flags = _CYL_DONT_WAIT;
     if (wait == 1) { flags = 0; }
-    # ⚠ Descriptors that come with a message, as a keyboard's layout does, are closed by the system: nobody asks for them.
+    # ⚠ Descriptors that come with a message, as a keyboard's layout does, are closed by the system: nobody asks for
+    # them.
     var n = sys_recvfrom(load64(win + _CW_FD), load64(win + _CW_IN) + had, _CYL_READ - had, flags, 0, 0);
     if (n == 0 - 11) { return 0; }
     if (n == 0 - 4) { if (wait == 1) { return 1; } return 0; }
@@ -143,38 +149,38 @@ fn cyl__fixed(p): i64 {
 }
 fn cyl__int(p): i64 { return cyl__fixed(p); }
 
-# One event of `object`: `n` bytes of arguments at `a`.
-fn cyl__wayland_take(win, object, op, a, n): i64 {
-    if (object == 0) { return 0; }
-    if (object == _CYL_DISPLAY) {
+# One event of `obj`: `n` bytes of arguments at `a`.
+fn cyl__wayland_take(win, obj, op, a, n): i64 {
+    if (obj == 0) { return 0; }
+    if (obj == _CYL_DISPLAY) {
         if (op == 0) { return cyl__lost(win); }                                # error: it is always the end
         if (op == 1 && n >= 4) { cyl__id_back(win, load32(a)); }
         return 0;
     }
-    if (object == load64(win + _CW_SYNC)) { store64(win + _CW_SYNC, 0); return 0; }
-    if (object == load64(win + _CW_FRAME)) { store64(win + _CW_FRAME, 0); return 0; }
-    if (object == load64(win + _CW_BUF)) { if (op == 0) { store64(win + _CW_BUSY, 0); } return 0; }
-    if (object == load64(win + _CW_BUF2)) { if (op == 0) { store64(win + _CW_BUSY2, 0); } return 0; }
-    if (object == load64(win + _CW_REGISTRY)) { if (op == 0) { cyl__wayland_global(win, a, n); } return 0; }
-    if (object == load64(win + _CW_WM)) {
-        if (op == 0 && n >= 4) { cyl__ask1(win, object, 3, load32(a)); }       # ping, pong
+    if (obj == load64(win + _CW_SYNC)) { store64(win + _CW_SYNC, 0); return 0; }
+    if (obj == load64(win + _CW_FRAME)) { store64(win + _CW_FRAME, 0); return 0; }
+    if (obj == load64(win + _CW_BUF)) { if (op == 0) { store64(win + _CW_BUSY, 0); } return 0; }
+    if (obj == load64(win + _CW_BUF2)) { if (op == 0) { store64(win + _CW_BUSY2, 0); } return 0; }
+    if (obj == load64(win + _CW_REGISTRY)) { if (op == 0) { cyl__wayland_global(win, a, n); } return 0; }
+    if (obj == load64(win + _CW_WM)) {
+        if (op == 0 && n >= 4) { cyl__ask1(win, obj, 3, load32(a)); }       # ping, pong
         return 0;
     }
-    if (object == load64(win + _CW_XDG)) {
+    if (obj == load64(win + _CW_XDG)) {
         if (op == 0 && n >= 4) {
-            cyl__ask1(win, object, 4, load32(a));                              # ack_configure
+            cyl__ask1(win, obj, 4, load32(a));                              # ack_configure
             store64(win + _CW_CONFIGURED, 1);
         }
         return 0;
     }
-    if (object == load64(win + _CW_TOP)) {
+    if (obj == load64(win + _CW_TOP)) {
         if (op == 0 && n >= 8) { cyl__ask(win, cyl__int(a), cyl__int(a + 4)); }
         if (op == 1) { cyl__push(win, CYL_EV_CLOSE, 0, 0, 0, 0); }
         return 0;
     }
-    if (object == load64(win + _CW_SEAT)) { if (op == 0 && n >= 4) { cyl__wayland_seat(win, load32(a)); } return 0; }
-    if (object == load64(win + _CW_KEYBOARD)) { return cyl__wayland_keyboard(win, op, a, n); }
-    if (object == load64(win + _CW_POINTER)) { return cyl__wayland_pointer(win, op, a, n); }
+    if (obj == load64(win + _CW_SEAT)) { if (op == 0 && n >= 4) { cyl__wayland_seat(win, load32(a)); } return 0; }
+    if (obj == load64(win + _CW_KEYBOARD)) { return cyl__wayland_keyboard(win, op, a, n); }
+    if (obj == load64(win + _CW_POINTER)) { return cyl__wayland_pointer(win, op, a, n); }
     return 0;
 }
 
@@ -258,10 +264,10 @@ fn cyl__wayland_keyboard(win, op, a, n): i64 {
     if (op == 2) { return cyl__focus(win, 0); }                                # leave
     if (op == 3 && n >= 16) {                                                  # key: serial, time, key, state
         var state = load32(a + 12);
-        if (state > 1) { return 0; }                                           # a repeat of the desktop's: we make our own
+        if (state > 1) { return 0; }  # a repeat of the desktop's: we make our own
         return cyl__key(win, load32(a + 8), cyl_usage(load32(a + 8)), state);
     }
-    if (op == 4 && n >= 16) {                                                  # modifiers: serial, depressed, latched, locked
+    if (op == 4 && n >= 16) {  # modifiers: serial, depressed, latched, locked
         # The bits of every layout in use: Shift 1, Control 4, Mod1 8, which is Alt, and Mod4 64, which is Super.
         var x = load32(a + 4) | load32(a + 8);
         var m = 0;
@@ -272,7 +278,7 @@ fn cyl__wayland_keyboard(win, op, a, n): i64 {
         store64(win + _CW_MODS, m);
         return 0;
     }
-    if (op == 5 && n >= 8) {                                                   # repeat_info: so many a second, after so long
+    if (op == 5 && n >= 8) {  # repeat_info: so many a second, after so long
         var rate = cyl__int(a);
         var after = cyl__int(a + 4);
         if (rate < 0 || rate > 1000 || after < 0 || after > 10000) { return 0; }
@@ -323,7 +329,7 @@ fn cyl__wayland_pointer(win, op, a, n): i64 {
         store64(win + _CW_WHEEL_FINE, load32(a) == 1 || load32(a) == 2);
         return 0;
     }
-    if ((op == 8 || op == 9) && n >= 8) {                                      # axis_discrete, axis_value120: axis, how much
+    if ((op == 8 || op == 9) && n >= 8) {  # axis_discrete, axis_value120: axis, how much
         var v = 0 - cyl__int(a + 4);
         if (op == 8) { v = v * 120; }
         if (load32(a) == 0) { store64(win + _CW_WHEEL_V, load64(win + _CW_WHEEL_V) + v); }
@@ -438,8 +444,9 @@ fn cyl__wayland_damage(win, surface, x, y, w, h): i64 {
 }
 
 # Two buffers for the size the window has, in place of those it had. 1, or 0 with the old ones as they were.
-# ⚠ New memory for every size: in the old one the desktop may still be reading the last frame, and what it reads is not to
-# change under it. The old one is given back at once, and the system keeps it for as long as the desktop needs it.
+# ⚠ New memory for every size: in the old one the desktop may still be reading the last frame, and what it reads is
+# not to change under it. The old one is given back at once, and the system keeps it for as long as the desktop needs
+# it.
 fn cyl__wayland_buffers(win): i64 {
     var w = load64(win + _CW_W);
     var h = load64(win + _CW_H);

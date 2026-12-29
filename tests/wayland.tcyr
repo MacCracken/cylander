@@ -1,0 +1,559 @@
+# wayland.tcyr — the window on Wayland, against the desktop of desk.cyr.
+include "tests/desk.cyr"
+
+fn w(field) { return load64(T_WIN + field); }
+fn fill(px, color) {
+    var i = 0;
+    while (i < cyl_width(T_WIN) * cyl_height(T_WIN)) { store32(px + 4 * i, color); i = i + 1; }
+    return 0;
+}
+fn show(color) {
+    var px = cyl_pixels(T_WIN);
+    if (px == 0) { return 0 - 1; }
+    fill(px, color);
+    return cyl_present(T_WIN);
+}
+
+fn t_open_and_show() {
+    desk_prepare();
+    assert(desk_open(300, 200, 120, 80, 0) != 0, "a window");
+    assert_eq(cyl_error(), CYL_OK, "and no error");
+    assert_eq(cyl_on(T_WIN), CYL_WAYLAND, "on Wayland");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_TITLE), 1, "which has titles");
+    assert_eq(cyl_has(T_WIN, CYL_STAYS), 0, "and takes the window with the program");
+    assert_eq(cyl_has(T_WIN, 0), 0, "and nothing else");
+    assert_eq(cyl_width(T_WIN), 300, "as wide as asked for, when the desktop leaves it to us");
+    assert_streq(S + D_TITLE, "A title", "the title");
+    assert_streq(S + D_APP, "an.app", "the program's name");
+    assert_eq(load64(S + D_MIN_W), 120, "the least width");
+    assert_eq(load64(S + D_MIN_H), 80, "the least height");
+    assert_eq(load64(S + D_MODE), 2, "a frame drawn by the desktop");
+    assert_eq(load64(S + D_ACK), 77, "the first size was answered");
+    assert_eq(load64(S + D_BUFFERS), 2, "two buffers");
+    assert_eq(load64(S + D_COMMITS), 0, "nothing is shown before the program draws");
+    assert_eq(show(0x123456), 0, "a frame");
+    assert(seen(D_COMMITS, 1), "it arrives");
+    assert_eq(load64(S + D_PIXEL), 0x123456, "with the pixels that were drawn");
+    assert_eq(load64(S + D_PIXEL2), 0x123456, "to the last");
+    assert_eq(load64(S + D_W), 300, "in its width");
+    assert_eq(load64(S + D_DAMAGE), 300, "all of it new");
+    cyl_set_title(T_WIN, "Another");
+    cyl_present_part(T_WIN, 0, 0, 1, 1);
+    show(1);
+    assert(seen(D_COMMITS, 2), "another frame");
+    assert_streq(S + D_TITLE, "Another", "another title");
+    desk_stop();
+    assert(load64(S + D_BYE) == 1, "closing ends the connection");
+    return 0;
+}
+
+# A thousand frames: the ids come round, and no buffer is drawn into that the desktop still has.
+fn t_many_frames() {
+    var ev[72];
+    desk_prepare();
+    store64(S + D_HOLD, 1);
+    desk_open(64, 64, 0, 0, 0);
+    var used = alloc_used();
+    var i = 0;
+    var last = 0;
+    while (i < 1000) {
+        var px = 0;
+        var tries = 0;
+        while (px == 0 && tries < 200) {
+            cyl_next(T_WIN, &ev);
+            px = cyl_pixels(T_WIN);
+            if (px == 0) { cyl_wait(T_WIN, 10); }
+            tries = tries + 1;
+        }
+        if (px == 0) { break; }
+        fill(px, i);
+        cyl_present(T_WIN);
+        i = i + 1;
+        # In step with the screen
+        tries = 0;
+        while (cyl_shown(T_WIN) == 0 && tries < 200) { cyl_wait(T_WIN, 10); cyl_next(T_WIN, &ev); tries = tries + 1; }
+    }
+    assert_eq(i, 1000, "a thousand frames");
+    seen(D_COMMITS, 1000);
+    assert_eq(load64(S + D_PIXEL), 999, "the last one is what is seen");
+    assert_lt(load64(S + D_IDS), 40, "ids are used again");
+    assert_eq(alloc_used() - used, 0, "and a frame costs the heap nothing");
+    desk_stop();
+
+    # A desktop that gives nothing back: after two frames there is no place to draw, and that is said.
+    desk_prepare();
+    store64(S + D_HOLD, 2);
+    desk_open(8, 8, 0, 0, 0);
+    assert_eq(show(1), 0, "the first");
+    assert_eq(show(2), 0, "the second");
+    seen(D_COMMITS, 2);
+    while (cyl_next(T_WIN, &ev) == 1) { }
+    assert_eq(cyl_pixels(T_WIN), 0, "no third");
+    assert_eq(cyl_present(T_WIN), 0 - 1, "nor is anything shown that was not drawn");
+    desk_stop();
+    return 0;
+}
+
+fn t_kept_pixels() {
+    var ev[72];
+    desk_prepare();
+    store64(S + D_HOLD, 1);
+    desk_open(16, 16, 0, 0, CYL_KEEP);
+    show(0xAAAAAA);
+    seen(D_COMMITS, 1);
+    var i = 0;
+    while (i < 5) {
+        while (cyl_next(T_WIN, &ev) == 1) { }
+        var px = cyl_pixels(T_WIN);
+        var tries = 0;
+        while (px == 0 && tries < 100) {
+            cyl_wait(T_WIN, 5);
+            cyl_next(T_WIN, &ev);
+            px = cyl_pixels(T_WIN);
+            tries = tries + 1;
+        }
+        assert_eq(load32(px + 4 * 255), 0xAAAAAA, "what was drawn before is still there");
+        assert_eq(load32(px), 0xAAAAAA + i * (i > 0), "with what was drawn since");
+        store32(px, 0xAAAAAA + i + 1);
+        assert_eq(cyl_pixels(T_WIN), px, "the place stays until the frame is shown");
+        cyl_present_part(T_WIN, 0, 0, 1, 1);
+        seen(D_COMMITS, i + 2);
+        i = i + 1;
+    }
+    assert_eq(load64(S + D_DAMAGE), 1, "only the part is new");
+    desk_stop();
+    return 0;
+}
+
+fn t_keys() {
+    var ev[72];
+    desk_prepare();
+    desk_open(100, 100, 0, 0, 0);
+    var kbd = w(_CW_KEYBOARD);
+    desk_says3(kbd, 1, 5, w(_CW_SURFACE), 0);                                  # enter, with no key held
+    assert_eq(next(&ev), CYL_EV_FOCUS, "the keyboard comes");
+    assert_eq(cyl_event_value(&ev), 1, "here");
+    assert_eq(cyl_focused(T_WIN), 1, "and that can be asked");
+    var mods: i64[5];
+    mods[0] = 6; mods[1] = 5; mods[2] = 0; mods[3] = 0; mods[4] = 0;           # Shift and Control
+    desk_says(kbd, 4, &mods, 5);
+    desk_says4(kbd, 3, 7, 1000, 30, 1);                                        # KEY_A
+    assert_eq(next(&ev), CYL_EV_KEY, "a key");
+    assert_eq(cyl_event_code(&ev), 30, "by Linux's number");
+    assert_eq(cyl_event_usage(&ev), 4, "and by that of USB");
+    assert_eq(cyl_event_value(&ev), 1, "pressed");
+    assert_eq(cyl_event_mods(&ev), CYL_SHIFT | CYL_CTRL, "with what is held");
+    # The desktop said 40 a second after 300 ms.
+    var at = clock_now_ms();
+    assert_eq(next(&ev), CYL_EV_KEY, "held, it repeats");
+    assert_eq(cyl_event_value(&ev), 2, "as a repeat");
+    assert(clock_now_ms() - at >= 280, "not before its time");
+    next(&ev);
+    assert_eq(cyl_event_value(&ev), 2, "and again");
+    desk_says4(kbd, 3, 8, 1400, 30, 0);
+    var repeats = 0;
+    while (next(&ev) == CYL_EV_KEY && cyl_event_value(&ev) == 2) { repeats = repeats + 1; }
+    assert_eq(cyl_event_value(&ev), 0, "let go");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "nothing more is due");
+    # Shift alone does not repeat, and leaving ends what does.
+    desk_says4(kbd, 3, 9, 1500, 42, 1);
+    next(&ev);
+    assert_eq(cyl_event_usage(&ev), 0xE1, "Shift is a key too");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "that does not repeat");
+    desk_says4(kbd, 3, 10, 1600, 31, 1);
+    next(&ev);
+    assert(cyl_due(T_WIN) >= 0, "another does");
+    desk_says2(kbd, 2, 11, w(_CW_SURFACE));                                    # leave
+    assert_eq(next(&ev), CYL_EV_FOCUS, "the keyboard goes");
+    assert_eq(cyl_event_value(&ev), 0, "away");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "and nothing is held");
+    assert_eq(cyl_mods(T_WIN), 0, "no modifier either");
+    desk_stop();
+
+    desk_prepare();
+    desk_open(100, 100, 0, 0, CYL_NO_REPEAT);
+    desk_says4(w(_CW_KEYBOARD), 3, 7, 1000, 30, 1);
+    next(&ev);
+    assert_eq(cyl_due(T_WIN), 0 - 1, "a program that wants no repeats has none");
+    desk_stop();
+    return 0;
+}
+
+fn t_pointer() {
+    var ev[72];
+    desk_prepare();
+    desk_open(100, 100, 0, 0, 0);
+    var p = w(_CW_POINTER);
+    desk_says4(p, 0, 21, w(_CW_SURFACE), 10 * 256 + 128, 20 * 256);            # enter at 10.5, 20
+    assert_eq(next(&ev), CYL_EV_POINTER, "the pointer comes");
+    assert_eq(cyl_event_x(&ev), 10, "at its place");
+    assert(seen(D_SHAPE, 1), "with a cursor");
+    assert_eq(load64(S + D_SHAPE), 1, "the arrow");
+    cyl_set_cursor(T_WIN, CYL_CURSOR_TEXT);
+    assert(seen(D_SHAPE, 9), "or the one for text");
+    cyl_set_cursor(T_WIN, CYL_CURSOR_NONE);
+    assert(seen(D_CURSORS, 1), "or none");
+    assert_eq(load64(S + D_ARROW), 0, "which is no surface");
+    # Three motions in a row are one, and a button is after them.
+    var together[128];
+    var i = 0;
+    while (i < 3) {
+        store32(&together + 20 * i, p);
+        store32(&together + 20 * i + 4, (20 << 16) | 2);
+        store32(&together + 20 * i + 8, 0);
+        store32(&together + 20 * i + 12, (30 + i) * 256);
+        store32(&together + 20 * i + 16, 40 * 256);
+        i = i + 1;
+    }
+    store32(&together + 60, p);
+    store32(&together + 64, (24 << 16) | 3);
+    store32(&together + 68, 22); store32(&together + 72, 0); store32(&together + 76, 0x111); store32(&together + 80, 1);
+    file_write(T_PIPE, &together, 84);
+    assert_eq(next(&ev), CYL_EV_MOTION, "a motion");
+    assert_eq(cyl_event_x(&ev), 32, "the last of three");
+    assert_eq(next(&ev), CYL_EV_BUTTON, "then the button");
+    assert_eq(cyl_event_code(&ev), 2, "the right one");
+    assert_eq(cyl_event_x(&ev), 32, "where the pointer is");
+    # Held and drawn out of the window to the left
+    desk_says3(p, 2, 0, 0xFFFFFB00, 40 * 256);
+    next(&ev);
+    assert_eq(cyl_event_x(&ev), 0 - 5, "a place outside has a sign");
+    desk_says4(p, 3, 23, 0, 0x111, 0);
+    next(&ev);
+    assert_eq(cyl_event_value(&ev), 0, "the release");
+
+    # The wheel. Seat 8 counts in 120ths: one detent down, of 15 pixels.
+    desk_says1(p, 6, 0);
+    desk_says2(p, 9, 0, 120);
+    desk_says3(p, 4, 0, 0, 15 * 256);
+    desk_says(p, 5, 0, 0);
+    assert_eq(next(&ev), CYL_EV_WHEEL, "the wheel");
+    assert_eq(cyl_event_value(&ev), 0 - 120, "a detent towards the user");
+    assert_eq(cyl_event_px(&ev), 0 - 15 * 256, "and how far that is");
+    assert_eq(cyl_event_code(&ev), 0, "from a wheel");
+    # A finger, a pixel and a half up: no detents, and the source said after the distance, as Hyprland does
+    desk_says3(p, 4, 0, 0, 0xFFFFFE80);
+    desk_says1(p, 6, 1);
+    desk_says(p, 5, 0, 0);
+    next(&ev);
+    assert_eq(cyl_event_px(&ev), 384, "a pixel and a half");
+    assert_eq(cyl_event_value(&ev), 12, "a tenth of a detent");
+    assert_eq(cyl_event_code(&ev), 1, "from a finger");
+    # Sideways
+    desk_says3(p, 4, 0, 1, 15 * 256);
+    desk_says(p, 5, 0, 0);
+    assert_eq(next(&ev), CYL_EV_WHEEL_H, "sideways");
+    assert_eq(cyl_event_value(&ev), 0 - 120, "to the right");
+    desk_says2(p, 1, 24, w(_CW_SURFACE));
+    assert_eq(next(&ev), CYL_EV_POINTER, "the pointer goes");
+    # The mouse is unplugged and plugged in again.
+    desk_says1(w(_CW_SEAT), 0, 2);
+    desk_says1(w(_CW_SEAT), 0, 3);
+    desk_says1(w(_CW_TOP), 1, 0);
+    next(&ev);
+    assert(w(_CW_POINTER) != 0, "there is a pointer again");
+    desk_stop();
+
+    # An old seat and no cursors by name: an arrow of our own, and a wheel without frames.
+    desk_prepare();
+    store64(S + D_SEAT_V, 3);
+    store64(S + D_NO_SHAPES, 1);
+    store64(S + D_NO_DECOR, 1);
+    desk_open(100, 100, 0, 0, 0);
+    p = w(_CW_POINTER);
+    desk_says4(p, 0, 21, w(_CW_SURFACE), 0, 0);
+    next(&ev);
+    assert(seen(D_CURSORS, 1), "a cursor");
+    assert_eq(load64(S + D_ARROW), 1, "drawn here");
+    desk_says3(p, 4, 0, 0, 30 * 256);
+    assert_eq(next(&ev), CYL_EV_WHEEL, "the wheel");
+    assert_eq(cyl_event_value(&ev), 0 - 240, "two detents");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "nothing due");
+    desk_stop();
+    return 0;
+}
+
+fn t_sizes() {
+    var ev[72];
+    desk_prepare();
+    store64(S + D_CONFIG_W, 640);
+    store64(S + D_CONFIG_H, 480);
+    desk_open(300, 200, 120, 80, 0);
+    assert_eq(cyl_width(T_WIN), 640, "the desktop's size, when it has one");
+    assert_eq(cyl_next(T_WIN, &ev), 0, "which is no event");
+    show(1);
+    # An edge that is dragged: many sizes, one event, and nothing changes until the program says so.
+    desk_says3(w(_CW_TOP), 0, 500, 400, 0); desk_says1(w(_CW_XDG), 0, 78);
+    desk_says3(w(_CW_TOP), 0, 510, 410, 0); desk_says1(w(_CW_XDG), 0, 79);
+    seen(D_COMMITS, 1);
+    var until = clock_now_ms() + 300;
+    var asked = 0;
+    var last = 0;
+    while (clock_now_ms() < until) {
+        if (cyl_next(T_WIN, &ev) == 1) {
+            if (cyl_event_kind(&ev) == CYL_EV_RESIZE) { asked = asked + 1; last = cyl_event_x(&ev); }
+        }
+        if (load64(S + D_ACK) == 79 && last == 510) { break; }
+        cyl_wait(T_WIN, 5);
+    }
+    assert(asked >= 1, "a new size");
+    assert(asked <= 2, "not told more than once each");
+    assert_eq(last, 510, "the last one");
+    assert_eq(cyl_width(T_WIN), 640, "is not taken by itself");
+    assert_eq(cyl_resize(T_WIN), 0, "but when asked");
+    assert_eq(cyl_width(T_WIN), 510, "it is");
+    assert_eq(cyl_height(T_WIN), 410, "both ways");
+    show(0x777777);
+    assert(seen(D_COMMITS, 2), "a frame of the new size");
+    assert_eq(load64(S + D_W), 510, "in its width");
+    assert_eq(load64(S + D_PIXEL2), 0x777777, "to its last pixel");
+    assert_eq(load64(S + D_BUFFERS), 2, "the old buffers are gone");
+    # Smaller than the least size, and sizes that no window has
+    desk_says3(w(_CW_TOP), 0, 50, 0, 0);
+    assert_eq(next(&ev), CYL_EV_RESIZE, "a small one");
+    assert_eq(cyl_event_x(&ev), 120, "is no less than the least");
+    assert_eq(cyl_event_y(&ev), 410, "and a side that is left to us stays");
+    desk_says3(w(_CW_TOP), 0, 0x7FFFFFFF, 5, 0);
+    desk_says3(w(_CW_TOP), 0, 0xFFFFFFFF, 5, 0);
+    desk_says(w(_CW_TOP), 1, 0, 0);
+    assert_eq(next(&ev), CYL_EV_CLOSE, "an impossible one is passed over, and a close is told");
+    # A hundred sizes keep nothing.
+    var used = alloc_used();
+    var i = 0;
+    while (i < 100) {
+        cyl__ask(T_WIN, 200 + i, 200);
+        cyl_resize(T_WIN);
+        show(i);
+        cyl_next(T_WIN, &ev);
+        i = i + 1;
+    }
+    assert_eq(alloc_used() - used, 0, "sizes cost the heap nothing");
+    desk_says1(w(_CW_WM), 0, 4711);
+    var tries = 0;
+    while (load64(S + D_PONG) != 4711 && tries < 200) { cyl_next(T_WIN, &ev); cyl_wait(T_WIN, 5); tries = tries + 1; }
+    assert_eq(load64(S + D_PONG), 4711, "a ping is answered");
+    assert_eq(load64(S + D_BUFFERS), 2, "and there are two buffers");
+    desk_stop();
+    return 0;
+}
+
+fn t_desktops_that_fail() {
+    var ev[72];
+    # One without shared memory gives no window.
+    desk_prepare();
+    store64(S + D_NO_SHM, 1);
+    assert_eq(desk_open(10, 10, 0, 0, 0), 0, "no memory to share, no window");
+    assert_eq(cyl_error(), CYL_ERR_REFUSED, "and why");
+    sys_close(T_PIPE);
+    var st[8];
+    sys_waitpid(T_PID, &st, 0);
+    # One that goes away is told, once what it said was handed out.
+    desk_prepare();
+    desk_open(10, 10, 0, 0, 0);
+    desk_says4(w(_CW_KEYBOARD), 3, 7, 1000, 30, 1);
+    sleep_ms(40);
+    sys_kill(T_PID, 9);
+    sys_waitpid(T_PID, &st, 0);
+    assert_eq(next(&ev), CYL_EV_KEY, "its last words");
+    var r = next(&ev);
+    while (r == CYL_EV_KEY) { r = next(&ev); }
+    assert_eq(r, 0 - 1, "then it is gone");
+    assert_eq(cyl_gone(T_WIN), 1, "which can be asked");
+    assert_eq(cyl_pixels(T_WIN), 0, "there is nothing to draw into");
+    assert_eq(cyl_present(T_WIN), 0 - 1, "nor to show");
+    assert_eq(cyl_resize(T_WIN), 0 - 1, "nor to size");
+    assert_eq(cyl_wait(T_WIN, 0 - 1), 1, "and no wait for it");
+    cyl_close(T_WIN);
+    sys_close(T_PIPE);
+    # One that hangs does not hang the program: once the connection is full, it counts as lost.
+    desk_prepare();
+    desk_open(10, 10, 0, 0, 0);
+    CYL_SEND_WAIT_MS = 50;
+    store64(S + D_DEAF, 1);
+    sleep_ms(40);
+    var i = 0;
+    var at = clock_now_ms();
+    while (cyl_gone(T_WIN) == 0 && i < 100000) { cyl_set_title(T_WIN, "again and again and again"); i = i + 1; }
+    assert_eq(cyl_gone(T_WIN), 1, "it is given up");
+    assert_lt(clock_now_ms() - at, 5000, "soon");
+    CYL_SEND_WAIT_MS = 2000;
+    sys_kill(T_PID, 9);
+    sys_waitpid(T_PID, &st, 0);
+    cyl_close(T_WIN);
+    sys_close(T_PIPE);
+    return 0;
+}
+
+# Whatever a desktop sends, the program lives: messages too short for what they say, of lengths that cannot be, and
+# noise.
+var g_seed = 0x5EED;
+fn random(n) {
+    g_seed = g_seed ^ (g_seed << 13);
+    g_seed = g_seed ^ (g_seed >> 7);
+    g_seed = g_seed ^ (g_seed << 17);
+    return (g_seed >> 1) % n;
+}
+fn t_noise() {
+    var ev[72];
+    var bytes[600];
+    var round = 0;
+    var lost = 0;
+    while (round < 400) {
+        var win = cyl__new(CYL_WAYLAND, 50, 50, 0);
+        store64(win + _CW_IN, alloc(_CYL_READ));
+        store64(win + _CW_OUT, alloc(_CYL_SEND));
+        store64(win + _CW_FREE, alloc(8 * _CYL_FREE_IDS));
+        store64(win + _CW_NEXT_ID, 40);
+        var s[8];
+        sys_socketpair(1, 1, 0, &s);
+        store64(win + _CW_FD, load32(&s));
+        # Every object there can be, by numbers that the noise will hit
+        var i = 0;
+        var fields = _CW_REGISTRY;
+        while (fields <= _CW_POINTER) { store64(win + fields, 2 + i); fields = fields + 8; i = i + 1; }
+        store64(win + _CW_SEAT_V, random(10));
+        store64(win + _CW_COMPOSITOR_V, random(6));
+        var n = 0;
+        while (n < 500) {
+            var size = 8 + 4 * random(8);
+            if (random(60) == 0) { size = random(80); }
+            store32(&bytes + n, 1 + random(24));
+            store32(&bytes + n + 4, (size << 16) | random(12));
+            var k = 8;
+            while (k < size && n + k < 590) { store8(&bytes + n + k, random(256) * (random(3) > 0)); k = k + 1; }
+            n = n + size;
+            if (size < 8) { n = n + 8; }
+        }
+        if (n > 590) { n = 590; }
+        file_write(load32(&s + 4), &bytes, n);
+        var got = 0;
+        while (cyl_next(win, &ev) == 1 && got < 2000) { got = got + 1; }
+        lost = lost + cyl_gone(win);
+        sys_close(load32(&s + 4));
+        cyl_close(win);
+        round = round + 1;
+    }
+    assert_eq(round, 400, "it lives");
+    assert(lost < 400, "and not every noise ends the connection");
+    return 0;
+}
+
+# How many descriptors the program has open.
+fn open_fds() {
+    var n = 0;
+    var i = 0;
+    while (i < 256) { if (syscall(SYS_FCNTL, i, 1, 0) >= 0) { n = n + 1; } i = i + 1; }
+    return n;
+}
+fn t_nothing_left_open() {
+    var before = open_fds();
+    var i = 0;
+    while (i < 3) {
+        desk_prepare();
+        store64(S + D_NO_SHAPES, i & 1);
+        desk_open(100, 100, 0, 0, 0);
+        show(1);
+        cyl__ask(T_WIN, 50, 50);
+        cyl_resize(T_WIN);
+        desk_says4(w(_CW_POINTER), 0, 21, w(_CW_SURFACE), 0, 0);
+        var ev[72];
+        next(&ev);
+        desk_stop();
+        i = i + 1;
+    }
+    assert_eq(open_fds(), before, "no descriptor is left open");
+    return 0;
+}
+
+# A program that was busy for a while gets one repeat and not all that were due.
+fn t_one_repeat() {
+    var win = cyl__new(CYL_WAYLAND, 50, 50, 0);
+    cyl__key(win, 30, 4, 1);
+    var now = clock_now_ms();
+    assert_eq(cyl__repeat(win, now), 0, "none yet");
+    assert(cyl__repeat(win, now + 3000) != 0, "one after three seconds");
+    assert_eq(cyl__repeat(win, now + 3001), 0, "and not a second at once");
+    assert(cyl__repeat(win, now + 3040) != 0, "but in its time");
+    cyl_forget(win);
+    var ev[72];
+    assert_eq(cyl__pop(win, &ev), 0, "what waited is dropped");
+    assert_eq(cyl_due(win), 0 - 1, "and nothing repeats");
+    return 0;
+}
+
+# What is behind the end of a message is not of it, even when it would make sense.
+fn t_short_global() {
+    var win = cyl__new(CYL_WAYLAND, 50, 50, 0);
+    store64(win + _CW_OUT, alloc(_CYL_SEND));
+    store64(win + _CW_FREE, alloc(8 * _CYL_FREE_IDS));
+    store64(win + _CW_NEXT_ID, 3);
+    store64(win + _CW_GONE, 1);
+    var g[32];
+    memset(&g, 0, 32);
+    store32(&g, 9);
+    store32(&g + 4, 7);
+    memcpy(&g + 8, "wl_shm", 6);
+    store32(&g + 16, 1);
+    var n = 0;
+    while (n < 20) {
+        cyl__wayland_global(win, &g, n);
+        assert_eq(load64(win + _CW_SHM), 0, "a message that is cut off names nothing");
+        n = n + 4;
+    }
+    cyl__wayland_global(win, &g, 20);
+    assert(load64(win + _CW_SHM) != 0, "a whole one does");
+    store64(win + _CW_SHM, 0);
+    store32(&g + 4, 0xFFFFFFFC);
+    cyl__wayland_global(win, &g, 20);
+    store32(&g + 4, 0);
+    cyl__wayland_global(win, &g, 20);
+    assert_eq(load64(win + _CW_SHM), 0, "nor one whose text has a length it cannot have");
+    return 0;
+}
+
+fn t_paths() {
+    var p[108];
+    assert_eq(cyl__wayland_path("wayland-1", "/run/user/1000", &p), 24, "a name");
+    assert_streq(&p, "/run/user/1000/wayland-1", "in its directory");
+    assert_eq(cyl__wayland_path("/tmp/w", 0, &p), 6, "a path");
+    assert_streq(&p, "/tmp/w", "as it is");
+    cyl__wayland_path(0, "/r", &p);
+    assert_streq(&p, "/r/wayland-0", "no name");
+    cyl__wayland_path("", "/r", &p);
+    assert_streq(&p, "/r/wayland-0", "an empty name");
+    assert_eq(cyl__wayland_path("w", 0, &p), 0, "no directory");
+    assert_eq(cyl__wayland_path("w", "run", &p), 0, "a directory that is none");
+    var long[300];
+    memset(&long, 97, 299);
+    store8(&long, 47);
+    store8(&long + 299, 0);
+    assert_eq(cyl__wayland_path(&long, "/r", &p), 0, "a path that is too long");
+    assert_eq(cyl__wayland_path("w", &long, &p), 0, "a directory that is too long");
+    store8(&long + 107, 0);
+    assert_eq(cyl__wayland_path(&long, 0, &p), 107, "the longest there is");
+    assert_eq(cyl_open(CYL_ANY, "", "", 0, 5, 0, 0, 0), 0, "a window without a width");
+    assert_eq(cyl_error(), CYL_ERR_ARGUMENT, "is refused");
+    assert_eq(cyl_open(7, "", "", 5, 5, 0, 0, 0), 0, "and a desktop that is none");
+    assert_eq(cyl_error(), CYL_ERR_NO_DESKTOP, "as well");
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    t_paths();
+    t_open_and_show();
+    t_many_frames();
+    t_kept_pixels();
+    t_keys();
+    t_pointer();
+    t_sizes();
+    t_desktops_that_fail();
+    t_nothing_left_open();
+    t_one_repeat();
+    t_short_global();
+    t_noise();
+    if (assert_summary() != 0) { return 1; }
+    return 0;
+}
+var r = main();
+sys_exit_group(r);

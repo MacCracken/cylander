@@ -1,0 +1,370 @@
+# desk.cyr — a small Wayland desktop in a process of its own, for the tests.
+#
+# It is no script: it parses every request, keeps a table of objects by the interface they were made with, ends the
+# connection for what a desktop would end it for, maps the memory of the buffers and looks at the pixels. What it saw
+# it leaves in memory that both processes have. The test sends it bytes over a pipe, which it passes on as its own.
+#
+# Requests are checked by wayland.xml and xdg-shell.xml here once more, and not by src/.
+include "lib/assert.cyr"
+include "src/lib.cyr"
+
+enum DeskSaw {
+    D_COMMITS = 0;        # commits of the window's surface with a buffer
+    D_PIXEL = 8;          # the first and the last pixel of the last one, and how large it was
+    D_PIXEL2 = 16;
+    D_W = 24;
+    D_H = 32;
+    D_PONG = 40;
+    D_ACK = 48;
+    D_MIN_W = 56;
+    D_MIN_H = 64;
+    D_MODE = 72;          # of the decoration
+    D_SHAPE = 80;         # the cursor by name; and by surface: how often, and 1 for one with an arrow in it
+    D_CURSORS = 88;
+    D_ARROW = 96;
+    D_DAMAGE = 104;       # width of the last damage
+    D_BUFFERS = 112;      # buffers there are now
+    D_ERROR = 120;        # why the desktop ended the connection: the line in this file, or 0
+    D_BYE = 128;          # the program ended it
+    D_IDS = 136;          # the largest id that was used
+    D_TITLE = 144;
+    D_APP = 272;
+    D_BUFFER = 400;       # the buffer of the last commit
+    # What the test sets
+    D_HOLD = 408;         # 1: a buffer is given back only when the next one comes; 2: never
+    D_SEAT_V = 416;
+    D_NO_SHAPES = 424;
+    D_NO_DECOR = 432;
+    D_CONFIG_W = 440;     # the first size it asks for
+    D_CONFIG_H = 448;
+    D_NO_FRAMES = 456;
+    D_NO_SHM = 464;
+    D_DEAF = 472;         # 1: reads nothing more
+    D_CAPS = 480;
+    DESK_SHARED = 4096;
+}
+
+enum DeskKind {
+    I_NONE; I_DISPLAY; I_REGISTRY; I_CALLBACK; I_COMPOSITOR; I_SURFACE; I_SHM; I_POOL; I_BUFFER;
+    I_SEAT; I_KEYBOARD; I_POINTER;
+    I_WM; I_XDG; I_TOP; I_DECOR_M; I_DECOR; I_SHAPE_M; I_SHAPE;
+}
+
+var S = 0;                # what both have
+var d_fd = 0;
+var d_kind: i64[512];     # by id
+var d_data: i64[512];     # a buffer: its place in memory; a surface: the buffer attached
+var d_w: i64[512];
+var d_h: i64[512];
+var d_top_xdg = 0;
+var d_window = 0;
+var d_asked = 0;
+var d_frame = 0;
+var d_last = 0;
+var d_cursor_surface = 0;
+
+fn d_say(id, op, args, n) {
+    var m[256];
+    store32(&m, id);
+    store32(&m + 4, ((8 + n) << 16) | op);
+    memcpy(&m + 8, args, n);
+    return file_write(d_fd, &m, 8 + n);
+}
+fn d_say1(id, op, a) { var x[8]; store32(&x, a); return d_say(id, op, &x, 4); }
+fn d_end(line) {
+    if (load64(S + D_ERROR) == 0) { store64(S + D_ERROR, line); }
+    d_say1(1, 0, 0);
+    sys_exit_group(0);
+    return 0;
+}
+fn d_new(id, kind) {
+    if (id < 2 || id > 511) { return d_end(1); }
+    if (d_kind[id] != I_NONE) { return d_end(2); }                 # an id that is still in use
+    d_kind[id] = kind;
+    if (id > load64(S + D_IDS)) { store64(S + D_IDS, id); }
+    return id;
+}
+fn d_gone(id) { d_kind[id] = I_NONE; return d_say1(1, 1, id); }
+fn d_need(id, kind) { if (id > 511) { return d_end(3); } if (d_kind[id] != kind) { return d_end(4); } return 1; }
+
+fn d_global(reg, name, iface, version) {
+    var x[80];
+    var n = strlen(iface) + 1;
+    var pad = (n + 3) & (0 - 4);
+    store32(&x, name);
+    store32(&x + 4, n);
+    memset(&x + 8, 0, pad);
+    memcpy(&x + 8, iface, n);
+    store32(&x + 8 + pad, version);
+    return d_say(reg, 0, &x, 12 + pad);
+}
+
+fn d_take(id, op, a, n, fd) {
+    if (id > 511) { return d_end(5); }
+    var kind = d_kind[id];
+    if (kind == I_DISPLAY) {
+        if (op == 0) { d_new(load32(a), I_CALLBACK); d_say1(load32(a), 0, 7); return d_gone(load32(a)); }
+        d_new(load32(a), I_REGISTRY);
+        var r = load32(a);
+        d_global(r, 1, "wl_compositor", 6);
+        if (load64(S + D_NO_SHM) == 0) { d_global(r, 2, "wl_shm", 1); }
+        d_global(r, 3, "wl_output", 4);
+        d_global(r, 4, "xdg_wm_base", 6);
+        d_global(r, 5, "wl_seat", load64(S + D_SEAT_V));
+        if (load64(S + D_NO_DECOR) == 0) { d_global(r, 6, "zxdg_decoration_manager_v1", 1); }
+        if (load64(S + D_NO_SHAPES) == 0) { d_global(r, 7, "wp_cursor_shape_manager_v1", 1); }
+        return 0;
+    }
+    if (kind == I_REGISTRY) {
+        var name = load32(a);
+        var len = load32(a + 4);
+        var at = 8 + ((len + 3) & (0 - 4));
+        var v = load32(a + at);
+        var nid = load32(a + at + 4);
+        if (at + 8 != n) { return d_end(6); }
+        if (name == 1) {
+            if (streq(a + 8, "wl_compositor") == 0 || v > 6) { return d_end(7); }
+            return d_new(nid, I_COMPOSITOR);
+        }
+        if (name == 2) { if (streq(a + 8, "wl_shm") == 0 || v != 1) { return d_end(8); } return d_new(nid, I_SHM); }
+        if (name == 4) { if (streq(a + 8, "xdg_wm_base") == 0) { return d_end(9); } return d_new(nid, I_WM); }
+        if (name == 5) {
+            if (streq(a + 8, "wl_seat") == 0 || v > load64(S + D_SEAT_V)) { return d_end(10); }
+            d_new(nid, I_SEAT);
+            return d_say1(nid, 0, load64(S + D_CAPS));
+        }
+        if (name == 6) { return d_new(nid, I_DECOR_M); }
+        if (name == 7) { return d_new(nid, I_SHAPE_M); }
+        return d_end(11);
+    }
+    if (kind == I_COMPOSITOR) { return d_new(load32(a), I_SURFACE); }
+    if (kind == I_SHM) {
+        if (fd < 0) { return d_end(12); }                          # a pool without its memory
+        d_new(load32(a), I_POOL);
+        var map = cyr_mmap(0, load32(a + 4), 1, 1, fd, 0);         # PROT_READ, MAP_SHARED
+        sys_close(fd);
+        if (map < 0) { return d_end(13); }
+        d_data[load32(a)] = map;
+        d_w[load32(a)] = load32(a + 4);
+        return 0;
+    }
+    if (kind == I_POOL) {
+        if (op == 1) { return d_gone(id); }
+        var b = load32(a);
+        d_new(b, I_BUFFER);
+        var from = load32(a + 4);
+        var w = load32(a + 8);
+        var h = load32(a + 12);
+        if (load32(a + 16) != 4 * w || from + 4 * w * h > d_w[id] || load32(a + 20) > 1) { return d_end(14); }
+        d_data[b] = d_data[id] + from;
+        d_w[b] = w;
+        d_h[b] = h;
+        return store64(S + D_BUFFERS, load64(S + D_BUFFERS) + 1);
+    }
+    if (kind == I_BUFFER) { store64(S + D_BUFFERS, load64(S + D_BUFFERS) - 1); return d_gone(id); }
+    if (kind == I_WM) {
+        if (op == 3) { return store64(S + D_PONG, load32(a)); }
+        if (op != 2) { return d_end(15); }
+        d_need(load32(a + 4), I_SURFACE);
+        d_window = load32(a + 4);
+        return d_new(load32(a), I_XDG);
+    }
+    if (kind == I_XDG) {
+        if (op == 1) { d_top_xdg = id; return d_new(load32(a), I_TOP); }
+        if (op == 4) { return store64(S + D_ACK, load32(a)); }
+        return d_end(16);
+    }
+    if (kind == I_TOP) {
+        if (op == 2) { memcpy(S + D_TITLE, a + 4, 127); return 0; }
+        if (op == 3) { memcpy(S + D_APP, a + 4, 127); return 0; }
+        if (op == 8) { store64(S + D_MIN_W, load32(a)); return store64(S + D_MIN_H, load32(a + 4)); }
+        return d_end(17);
+    }
+    if (kind == I_DECOR_M) { d_need(load32(a + 4), I_TOP); return d_new(load32(a), I_DECOR); }
+    if (kind == I_DECOR) { if (op == 1) { store64(S + D_MODE, load32(a)); d_say1(id, 0, load32(a)); } return 0; }
+    if (kind == I_SHAPE_M) { d_need(load32(a + 4), I_POINTER); return d_new(load32(a), I_SHAPE); }
+    if (kind == I_SHAPE) { if (op == 0) { return d_gone(id); } return store64(S + D_SHAPE, load32(a + 4)); }
+    if (kind == I_SEAT) {
+        if (op == 0) { return d_new(load32(a), I_POINTER); }
+        d_new(load32(a), I_KEYBOARD);
+        # 40 a second after 300 ms
+        if (load64(S + D_SEAT_V) >= 4) { var x[8]; store32(&x, 40); store32(&x + 4, 300); d_say(load32(a), 5, &x, 8); }
+        return 0;
+    }
+    if (kind == I_KEYBOARD) { return d_gone(id); }
+    if (kind == I_POINTER) {
+        if (op == 1) { return d_gone(id); }
+        store64(S + D_CURSORS, load64(S + D_CURSORS) + 1);
+        d_cursor_surface = load32(a + 4);
+        if (d_cursor_surface != 0) { d_need(d_cursor_surface, I_SURFACE); }
+        store64(S + D_ARROW, d_cursor_surface != 0);
+        return 0;
+    }
+    if (kind == I_SURFACE) { return d_surface(id, op, a); }
+    return d_end(18);
+}
+
+fn d_surface(id, op, a) {
+    if (op == 1) { if (load32(a) != 0) { d_need(load32(a), I_BUFFER); } d_data[id] = load32(a); return 0; }
+    if (op == 3) { d_new(load32(a), I_CALLBACK); d_frame = load32(a); return 0; }
+    if (op == 9) { if (id == d_window) { store64(S + D_DAMAGE, load32(a + 8)); } return 0; }
+    if (op != 6) { return d_end(19); }
+    if (id != d_window) { return 0; }
+    if (d_data[id] == 0) {
+        # The first commit has no buffer and asks for a size: width, height, and no states.
+        if (d_asked == 1) { return d_end(20); }
+        d_asked = 1;
+        var x[12];
+        store32(&x, load64(S + D_CONFIG_W));
+        store32(&x + 4, load64(S + D_CONFIG_H));
+        store32(&x + 8, 0);
+        d_say(d_top(), 0, &x, 12);
+        return d_say1(d_top_xdg, 0, 77);
+    }
+    if (load64(S + D_ACK) == 0) { return d_end(21); }              # a buffer before the first size was answered
+    var b = d_data[id];
+    var n = d_w[b] * d_h[b];
+    store64(S + D_PIXEL, load32(d_data[b]));
+    store64(S + D_PIXEL2, load32(d_data[b] + 4 * (n - 1)));
+    store64(S + D_W, d_w[b]);
+    store64(S + D_H, d_h[b]);
+    store64(S + D_BUFFER, b);
+    if (load64(S + D_HOLD) == 0) { d_say(b, 0, 0, 0); }
+    if (load64(S + D_HOLD) == 1 && d_last != 0 && d_last != b) {
+        if (d_kind[d_last] == I_BUFFER) { d_say(d_last, 0, 0, 0); }
+    }
+    d_last = b;
+    if (d_frame != 0 && load64(S + D_NO_FRAMES) == 0) { d_say1(d_frame, 0, 1); d_gone(d_frame); d_frame = 0; }
+    # Last, because the test waits for it
+    return store64(S + D_COMMITS, load64(S + D_COMMITS) + 1);
+}
+fn d_top() { var i = 2; while (i < 512) { if (d_kind[i] == I_TOP) { return i; } i = i + 1; } return 0; }
+
+# The desktop: until the program goes, or it is told to by the end of the pipe.
+fn desk_run(fd, pipe) {
+    var bytes[65536];
+    var had = 0;
+    d_fd = fd;
+    d_kind[1] = I_DISPLAY;
+    loop {
+        # No longer than this is what the test says kept waiting
+        var there = 0;
+        if (load64(S + D_DEAF) == 0) { there = fd_wait_ready(fd, 0, 2); } else { sleep_ms(2); }
+        if (fd_wait_ready(pipe, 0, 0) != 0) {
+            var more[4096];
+            var k = file_read(pipe, &more, 4096);
+            if (k <= 0) { sys_exit_group(0); }
+            file_write(fd, &more, k);
+        }
+        if (there != 0) {
+            var iov: i64[2];
+            iov[0] = &bytes + had;
+            iov[1] = 65536 - had;
+            var beside: i64[4];
+            var m: i64[7];
+            m[0] = 0; m[1] = 0; m[2] = &iov; m[3] = 1; m[4] = &beside; m[5] = 32; m[6] = 0;
+            var got = sys_recvmsg(fd, &m, 0);
+            if (got <= 0) { store64(S + D_BYE, 1); sys_exit_group(0); }
+            var with = 0 - 1;
+            if (m[5] >= 20) { with = load32(&beside + 16); }
+            had = had + got;
+            var at = 0;
+            while (at + 8 <= had) {
+                var size = load32(&bytes + at + 4) >> 16;
+                if (size < 8 || (size & 3) != 0) { d_end(22); }
+                if (at + size > had) { break; }
+                var id = load32(&bytes + at);
+                var op = load32(&bytes + at + 4) & 0xFFFF;
+                if (d_kind[id & 511] == I_SHM) { d_take(id, op, &bytes + at + 8, size - 8, with); with = 0 - 1; }
+                else { d_take(id, op, &bytes + at + 8, size - 8, 0 - 1); }
+                at = at + size;
+            }
+            memcpy(&bytes, &bytes + at, had - at);
+            had = had - at;
+        }
+    }
+    return 0;
+}
+
+# ---- the test's side ----
+
+var T_PIPE = 0;
+var T_PID = 0;
+var T_WIN = 0;
+
+# What both have, with what most tests want.
+fn desk_prepare() {
+    if (S == 0) { S = cyr_mmap(0, DESK_SHARED, 3, 0x21, 0 - 1, 0); }           # shared and of no file
+    memset(S, 0, DESK_SHARED);
+    store64(S + D_SEAT_V, 9);
+    store64(S + D_CAPS, 3);
+    return S;
+}
+
+# A desktop, and the program's end of a connection to it.
+fn desk_start() {
+    var s[8];
+    var p[8];
+    sys_socketpair(1, 1, 0, &s);
+    sys_pipe(&p);
+    var pid = sys_fork();
+    if (pid == 0) {
+        sys_close(load32(&s));
+        sys_close(load32(&p + 4));
+        desk_run(load32(&s + 4), load32(&p));
+        sys_exit_group(0);
+    }
+    sys_close(load32(&s + 4));
+    sys_close(load32(&p));
+    T_PIPE = load32(&p + 4);
+    T_PID = pid;
+    return load32(&s);
+}
+fn desk_open(w, h, min_w, min_h, flags) {
+    T_WIN = cyl_open_over(CYL_WAYLAND, desk_start(), "A title", "an.app", w, h, min_w, min_h, flags);
+    return T_WIN;
+}
+fn desk_stop() {
+    cyl_close(T_WIN);
+    seen(D_BYE, 1);
+    sys_close(T_PIPE);
+    var st[8];
+    sys_waitpid(T_PID, &st, 0);
+    return assert_eq(load64(S + D_ERROR), 0, "the desktop has nothing to complain of");
+}
+
+# The desktop says event `op` of `obj`, with `n` words at `words`.
+fn desk_says(obj, op, words, n) {
+    var m[256];
+    store32(&m, obj);
+    store32(&m + 4, ((8 + 4 * n) << 16) | op);
+    var i = 0;
+    while (i < n) { store32(&m + 8 + 4 * i, load64(words + 8 * i)); i = i + 1; }
+    return file_write(T_PIPE, &m, 8 + 4 * n);
+}
+fn desk_says4(obj, op, a, b, c, d) {
+    var x: i64[4];
+    x[0] = a; x[1] = b; x[2] = c; x[3] = d;
+    return desk_says(obj, op, &x, 4);
+}
+fn desk_says3(obj, op, a, b, c) { var x: i64[4]; x[0] = a; x[1] = b; x[2] = c; return desk_says(obj, op, &x, 3); }
+fn desk_says2(obj, op, a, b) { var x: i64[4]; x[0] = a; x[1] = b; return desk_says(obj, op, &x, 2); }
+fn desk_says1(obj, op, a) { var x: i64[4]; x[0] = a; return desk_says(obj, op, &x, 1); }
+
+# The next event within a second, at `ev`: its kind, 0 for none, -1 for a desktop that is gone.
+fn next(ev) {
+    var until = clock_now_ms() + 1000;
+    while (clock_now_ms() < until) {
+        var r = cyl_next(T_WIN, ev);
+        if (r == 1) { return cyl_event_kind(ev); }
+        if (r < 0) { return r; }
+        cyl_wait(T_WIN, 20);
+    }
+    return 0;
+}
+# Waits until the desktop has seen `n` of what is at `what`.
+fn seen(what, n) {
+    var until = clock_now_ms() + 1000;
+    while (load64(S + what) < n && clock_now_ms() < until) { sleep_ms(1); }
+    return load64(S + what) >= n;
+}

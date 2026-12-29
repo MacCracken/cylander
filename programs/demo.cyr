@@ -1,0 +1,95 @@
+# demo.cyr — a window that shows what cylander gives: a square that follows the pointer, arrows and the wheel that
+# move it, and every event as a line on the terminal. Esc or the window's close ends it.
+#
+#   demo [frames]      ends by itself after so many frames, for a try without hands
+include "lib/args.cyr"
+include "lib/fmt.cyr"
+include "src/lib.cyr"
+
+var g_x = 100;
+var g_y = 100;
+
+fn say(s): i64 { return file_write(1, s, strlen(s)); }
+fn say_int(v): i64 { var b[32]; var n = fmt_int_buf(v, &b); return file_write(1, &b, n); }
+
+fn draw(win, px): i64 {
+    var w = cyl_width(win);
+    var h = cyl_height(win);
+    var y = 0;
+    while (y < h) {
+        var x = 0;
+        while (x < w) {
+            var c = 0x202830 + (y * 48 / h);
+            if (x >= g_x - 16 && x < g_x + 16 && y >= g_y - 16 && y < g_y + 16) { c = 0xF0A030; }
+            store32(px + 4 * (y * w + x), c);
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+    return 0;
+}
+
+fn on_event(win, ev): i64 {
+    var kind = cyl_event_kind(ev);
+    say(cyl_event_name(kind));
+    say(" code "); say_int(cyl_event_code(ev));
+    say(" value "); say_int(cyl_event_value(ev));
+    say(" mods "); say_int(cyl_event_mods(ev));
+    say(" at "); say_int(cyl_event_x(ev));
+    say(","); say_int(cyl_event_y(ev));
+    say("\n");
+    if (kind == CYL_EV_CLOSE) { return 1; }
+    if (kind == CYL_EV_RESIZE) { cyl_resize(win); }
+    if (kind == CYL_EV_MOTION) { g_x = cyl_event_x(ev); g_y = cyl_event_y(ev); }
+    if (kind == CYL_EV_WHEEL) { g_y = g_y - cyl_event_px(ev) / 256; }
+    if (kind == CYL_EV_KEY && cyl_event_value(ev) != 0) {
+        var u = cyl_event_usage(ev);
+        if (u == 0x29) { return 1; }
+        if (u == 0x4F) { g_x = g_x + 8; }
+        if (u == 0x50) { g_x = g_x - 8; }
+        if (u == 0x51) { g_y = g_y + 8; }
+        if (u == 0x52) { g_y = g_y - 8; }
+    }
+    return 0;
+}
+
+fn main() {
+    alloc_init();
+    args_init();
+    var frames = 0;
+    if (argc() > 1) {
+        var a = argv(1);
+        while (load8(a) >= 48 && load8(a) <= 57) { frames = frames * 10 + load8(a) - 48; a = a + 1; }
+    }
+    var win = cyl_open(CYL_ANY, "cylander", "cylander-demo", 480, 320, 200, 150, 0);
+    if (win == 0) { say("demo: "); say(cyl_error_text()); say("\n"); return 1; }
+    var ev[72];
+    var dirty = 1;
+    var shown = 0;
+    loop {
+        var r = cyl_next(win, &ev);
+        while (r == 1) {
+            if (on_event(win, &ev) == 1) { cyl_close(win); return 0; }
+            dirty = 1;
+            r = cyl_next(win, &ev);
+        }
+        if (r < 0) { say("demo: the desktop is gone\n"); return 1; }
+        if (frames > 0) { if (shown >= frames) { break; } dirty = 1; }
+        if (dirty == 1 && cyl_shown(win) == 1) {
+            var px = cyl_pixels(win);
+            if (px != 0) {
+                draw(win, px);
+                cyl_present(win);
+                dirty = 0;
+                shown = shown + 1;
+            }
+        }
+        cyl_wait(win, 0 - 1);
+    }
+    say("demo: "); say_int(shown); say(" frames of ");
+    say_int(cyl_width(win)); say(" by "); say_int(cyl_height(win)); say("\n");
+    cyl_close(win);
+    return 0;
+}
+var r = main();
+sys_exit_group(r);
