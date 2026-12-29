@@ -1,0 +1,151 @@
+# desktop.cyr — the window on the AGNOS desktop: aethersafha, over setu.
+#
+# setu's client does the talking. What is here is what a window has besides: pixels to draw into, a frame that has to
+# wait, and the same events as elsewhere.
+#
+# ⚠ WHAT THIS DESKTOP DOES NOT HAVE (setu 0.9.2): a title of the program's own, a smallest size, a cursor but the arrow, a
+# sign that the pointer left, a wheel in parts of a detent, and any key while Ctrl is held. What is asked for and cannot be
+# had is passed over.
+
+# How long a frame that was not taken waits before it is offered again.
+var CYL_AGAIN_MS = 50;
+
+# A buffer of this size is had on every AGNOS; a larger one only with memory of the graphics card.
+const _CYL_SETU_SURE = 2097152;
+
+fn cyl__setu_open(win, c): i64 {
+    if (c == 0) { return CYL_ERR_CONNECT; }
+    store64(win + _CW_CLIENT, c);
+    store64(win + _CW_FD, setu_client_fd(c));
+    store64(win + _CW_MSG, setu_msg_new());
+    # Releases too: they say when Shift goes up and when a key stops repeating.
+    setu_client_request_keys(c);
+    if (load64(win + _CW_MSG) == 0) { return CYL_ERR_MEMORY; }
+    if (cyl__setu_room(win, load64(win + _CW_W), load64(win + _CW_H)) == 0) { return CYL_ERR_MEMORY; }
+    return CYL_OK;
+}
+
+# Pixels for w by h: 1, or 0 with the old ones as they were. They grow by half at least, because the heap takes nothing
+# back and a dragged edge asks many times a second.
+fn cyl__setu_room(win, w, h): i64 {
+    var need = 4 * w * h;
+    var has = load64(win + _CW_ROOM);
+    if (need <= has) { return 1; }
+    var want = has + has / 2;
+    if (want < need) { want = need; }
+    var p = alloc(want);
+    if (p == 0) { return 0; }
+    memset(p, 0, want);
+    store64(win + _CW_PIXELS, p);
+    store64(win + _CW_ROOM, want);
+    return 1;
+}
+
+# Takes every message that is there. 1 for some, 0 for none, -1 when the desktop is gone.
+fn cyl__setu_read(win): i64 {
+    if (load64(win + _CW_GONE) == 1) { return 0 - 1; }
+    var m = load64(win + _CW_MSG);
+    var some = 0;
+    while (load64(win + _CW_Q_N) < _CYL_QUEUE - 8) {
+        var r = setu_client_poll_input(load64(win + _CW_CLIENT), m);
+        if (r == 0) { return some; }
+        if (r < 0) {
+            store64(win + _CW_GONE, 1);
+            if (some == 1) { return 1; }
+            return 0 - 1;
+        }
+        some = 1;
+        cyl__setu_take(win, setu_msg_kind(m), setu_msg_arg(m, 1), setu_msg_arg(m, 2));
+    }
+    return some;
+}
+
+# A coordinate that a window can have.
+fn cyl__setu_px(v): i64 {
+    if (v < 0) { return 0; }
+    if (v > CYL_SIDE_MAX) { return CYL_SIDE_MAX; }
+    return v;
+}
+
+fn cyl__setu_take(win, kind, a, b): i64 {
+    if (kind == SETU_CLOSE) { return cyl__push(win, CYL_EV_CLOSE, 0, 0, 0, 0); }
+    if (kind == SETU_CONFIGURE) { if (a < 1 || b < 1) { return 0; } return cyl__ask(win, a, b); }
+    if (kind == SETU_INPUT_FOCUS) { return cyl__focus(win, a != 0); }
+    if (kind == SETU_INPUT_KEY) {
+        if (a < 4 || a > 0xE7) { return 0; }
+        if (b == 1) {
+            # The focus is told by its coming; a key says it as well.
+            if (load64(win + _CW_FOCUS) == 0) { cyl__focus(win, 1); }
+            # No other key comes while Ctrl is held, so one that comes says that Ctrl is up, and its release was lost.
+            if (cyl__mod_of(a) == 0) {
+                store64(win + _CW_HELD, load64(win + _CW_HELD) & 0xEE);
+                cyl__mods_from_held(win);
+            }
+        }
+        return cyl__key(win, cyl_keycode(a), a, b == 1);
+    }
+    if (kind == SETU_INPUT_PTR_MOVE) {
+        # There is no message for the pointer's coming.
+        store64(win + _CW_X, cyl__setu_px(a));
+        store64(win + _CW_Y, cyl__setu_px(b));
+        if (load64(win + _CW_INSIDE) == 0) {
+            store64(win + _CW_INSIDE, 1);
+            cyl__push(win, CYL_EV_POINTER, 0, 1, 0, 0);
+        }
+        return cyl__move(win, cyl__setu_px(a), cyl__setu_px(b));
+    }
+    if (kind == SETU_INPUT_PTR_BTN) {
+        if (a < 1 || a > 5) { return 0; }
+        return cyl__push(win, CYL_EV_BUTTON, a, b == 1, 0, 0);
+    }
+    if (kind == SETU_INPUT_PTR_SCROLL) {
+        if (a > 100) { a = 100; }
+        if (a < 0 - 100) { a = 0 - 100; }
+        if (a == 0) { return 0; }
+        return cyl__push(win, CYL_EV_WHEEL, 0, a * 120, 0, a * 15 * 256);
+    }
+    return 0;
+}
+
+# Hands the frame over: 0, or below 0 for a desktop that will not have it. One that cannot be taken now is kept and
+# offered again by cyl_next, and that is 0 as well.
+fn cyl__setu_present(win): i64 {
+    if (load64(win + _CW_GONE) == 1) { return 0 - 1; }
+    store64(win + _CW_TRIED, clock_now_ms());
+    store64(win + _CW_OWED, 1);
+    #ifdef CYRIUS_TARGET_LINUX
+    # A desktop that hangs reads nothing, and once the socket is full the call below would wait for it for good.
+    if (fd_wait_ready(load64(win + _CW_FD), 1, 0) == 0) { return 0; }
+    #endif
+    var r = setu_client_present(load64(win + _CW_CLIENT), load64(win + _CW_PIXELS), load64(win + _CW_W), load64(win + _CW_H));
+    if (r == 0 - 45 || r == 0 - 46) { return 0; }
+    store64(win + _CW_OWED, 0);
+    if (r < 0) { store64(win + _CW_GONE, 1); return r; }
+    return 0;
+}
+
+# The size asked for, or the largest of its shape that there is a buffer for. The desktop shows a smaller frame in the
+# window's corner.
+fn cyl__setu_resize(win, w, h): i64 {
+    if (4 * w * h > _CYL_SETU_SURE) {
+        var id = setu_buf_create(4 * w * h);
+        if (id > 0) { setu_buf_close(id); }
+        else {
+            # Both sides by one factor, as 65536ths
+            var low = 0;
+            var high = 65536;
+            while (high - low > 1) {
+                var k = (low + high) / 2;
+                if (4 * (w * k / 65536) * (h * k / 65536) <= _CYL_SETU_SURE) { low = k; } else { high = k; }
+            }
+            w = w * low / 65536;
+            h = h * low / 65536;
+            if (w < 1) { w = 1; }
+            if (h < 1) { h = 1; }
+        }
+    }
+    if (cyl__setu_room(win, w, h) == 0) { return 0 - 1; }
+    store64(win + _CW_W, w);
+    store64(win + _CW_H, h);
+    return 0;
+}

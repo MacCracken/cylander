@@ -1,0 +1,265 @@
+# @public — cylander: one window, whichever desktop there is.
+# open.cyr — the whole of what a program calls.
+#
+#   var win = cyl_open(CYL_ANY, "Title", "app-id", 800, 560, 520, 380, 0);
+#   var ev[72];
+#   loop {
+#       while (cyl_next(win, &ev) == 1) { ... }          # every event, in order
+#       if (cyl_gone(win) == 1) { break; }
+#       var px = cyl_pixels(win);                        # XRGB8888, cyl_width by cyl_height, or 0: not now
+#       if (px != 0) { draw(px); cyl_present(win); }
+#       cyl_wait(win, 0 - 1);                            # until there is something to do
+#   }
+#
+# There is one window for every cyl_open, and a program may have several.
+
+var _cyl_error = 0;
+# @public — why the last cyl_open gave no window: a CylErr.
+fn cyl_error(): i64 { return _cyl_error; }
+
+# @public — the same for a person.
+fn cyl_error_text(): i64 {
+    if (_cyl_error == CYL_ERR_MEMORY) { return "there is no memory for a window"; }
+    if (_cyl_error == CYL_ERR_NO_DESKTOP) {
+        #ifdef CYRIUS_TARGET_AGNOS
+        return "a window opens on the aethersafha desktop, and that has to start the program";
+        #endif
+        return "no desktop was found: neither WAYLAND_DISPLAY nor SETU_SOCKET names one";
+    }
+    if (_cyl_error == CYL_ERR_CONNECT) { return "the desktop does not answer"; }
+    if (_cyl_error == CYL_ERR_REFUSED) { return "the desktop did not give the program a window"; }
+    if (_cyl_error == CYL_ERR_ARGUMENT) { return "a window cannot have that size"; }
+    return "";
+}
+
+fn cyl__failed(why): i64 { _cyl_error = why; return 0; }
+
+# @public — which desktop cyl_open would take: on AGNOS setu. On Linux setu when $SETU_SOCKET names one, else Wayland. 0
+# where there is neither.
+fn cyl_desktop(): i64 {
+    #ifdef CYRIUS_TARGET_AGNOS
+    return CYL_SETU;
+    #endif
+    #ifdef CYRIUS_TARGET_LINUX
+    var s = getenv("SETU_SOCKET");
+    if (s != 0) { if (load8(s) != 0) { return CYL_SETU; } }
+    return CYL_WAYLAND;
+    #endif
+    return CYL_ANY;
+}
+
+# @public — a window of w by h, or 0; cyl_error says why. `desktop` is CYL_ANY, or the one it has to be. `app_id` is the
+# name the desktop knows the program by, that of its .desktop file. The window is not to get smaller than min_w by min_h,
+# 0 for no such size; a desktop may do so all the same, and then the program is not told. `flags` are of CylFlag.
+# ⚠ The desktop may give another size at once: ask cyl_width and cyl_height.
+fn cyl_open(desktop, title, app_id, w, h, min_w, min_h, flags): i64 {
+    if (desktop == CYL_ANY) { desktop = cyl_desktop(); }
+    var win = cyl__prepare(desktop, w, h, min_w, min_h, flags);
+    if (win == 0) { return 0; }
+    if (desktop == CYL_SETU) {
+        #ifdef CYRIUS_TARGET_AGNOS
+        if (getenv("AGNOS_CHAN") == 0) { return cyl__failed(CYL_ERR_NO_DESKTOP); }
+        #endif
+        return cyl__opened(win, cyl__setu_open(win, setu_client_connect(0)));
+    }
+    #ifdef CYRIUS_TARGET_LINUX
+    var fd = cyl__wayland_connect();
+    if (fd == 0 - 2) { return cyl__failed(CYL_ERR_NO_DESKTOP); }
+    if (fd < 0) { return cyl__failed(CYL_ERR_CONNECT); }
+    return cyl__opened(win, cyl__wayland_open(win, fd, title, app_id));
+    #endif
+    return cyl__failed(CYL_ERR_NO_DESKTOP);
+}
+
+fn cyl__prepare(desktop, w, h, min_w, min_h, flags): i64 {
+    if (desktop != CYL_WAYLAND && desktop != CYL_SETU) { return cyl__failed(CYL_ERR_NO_DESKTOP); }
+    if (w < min_w) { w = min_w; }
+    if (h < min_h) { h = min_h; }
+    if (w < 1 || w > CYL_SIDE_MAX || h < 1 || h > CYL_SIDE_MAX || min_w < 0 || min_h < 0) { return cyl__failed(CYL_ERR_ARGUMENT); }
+    var win = cyl__new(desktop, w, h, flags);
+    if (win == 0) { return cyl__failed(CYL_ERR_MEMORY); }
+    store64(win + _CW_MIN_W, min_w);
+    store64(win + _CW_MIN_H, min_h);
+    return win;
+}
+
+fn cyl__opened(win, why): i64 {
+    _cyl_error = why;
+    if (why == CYL_OK) { return win; }
+    cyl_close(win);
+    return 0;
+}
+
+# @public — the connection a window is made over, when a program has one already: a descriptor for CYL_WAYLAND, a client of
+# setu's for CYL_SETU. It belongs to the window from here on, also when there is none.
+fn cyl_open_over(desktop, connection, title, app_id, w, h, min_w, min_h, flags): i64 {
+    var win = cyl__prepare(desktop, w, h, min_w, min_h, flags);
+    if (win == 0) { return 0; }
+    if (desktop == CYL_SETU) { return cyl__opened(win, cyl__setu_open(win, connection)); }
+    #ifdef CYRIUS_TARGET_LINUX
+    return cyl__opened(win, cyl__wayland_open(win, connection, title, app_id));
+    #endif
+    return cyl__failed(CYL_ERR_NO_DESKTOP);
+}
+
+# @public — CYL_WAYLAND or CYL_SETU.
+fn cyl_on(win): i64      { return load64(win + _CW_DESKTOP); }
+# @public — the size in pixels that is drawn.
+fn cyl_width(win): i64   { return load64(win + _CW_W); }
+fn cyl_height(win): i64  { return load64(win + _CW_H); }
+# @public — 1 once the desktop is gone; nothing works any more but cyl_close.
+fn cyl_gone(win): i64    { return load64(win + _CW_GONE); }
+# @public — 1 while the window has the keyboard.
+fn cyl_focused(win): i64 { return load64(win + _CW_FOCUS); }
+# @public — what is held now, a CylMod mask.
+fn cyl_mods(win): i64    { return load64(win + _CW_MODS); }
+# @public — a descriptor that is readable when cyl_next may have something, for a program that waits for others as well. ⚠ It is
+# not all there is to wait for: no longer than cyl_due.
+fn cyl_fd(win): i64      { return load64(win + _CW_FD); }
+
+# ---- events ----
+
+# @public — the next event at `ev`, CYL_EVENT_SIZE bytes: 1; 0 when there is none now; -1 once the desktop is gone and
+# everything it said was handed out. Never waits.
+fn cyl_next(win, ev): i64 {
+    if (cyl__pop(win, ev) == 1) { return 1; }
+    var r = 0 - 1;
+    if (load64(win + _CW_DESKTOP) == CYL_SETU) {
+        r = cyl__setu_read(win);
+        if (r >= 0 && load64(win + _CW_OWED) == 1) {
+            if (clock_now_ms() - load64(win + _CW_TRIED) >= CYL_AGAIN_MS) { cyl__setu_present(win); }
+        }
+    }
+    #ifdef CYRIUS_TARGET_LINUX
+    if (load64(win + _CW_DESKTOP) == CYL_WAYLAND) {
+        # A read may be all of one that says nothing to the program, with more behind it.
+        r = cyl__wayland_read(win, 0);
+        while (r > 0 && load64(win + _CW_Q_N) == 0) { r = cyl__wayland_read(win, 0); }
+    }
+    #endif
+    if (load64(win + _CW_Q_N) == 0) {
+        if (r < 0) { return 0 - 1; }
+        cyl__tell_size(win);
+        if (load64(win + _CW_Q_N) == 0) { cyl__repeat(win, clock_now_ms()); }
+    }
+    return cyl__pop(win, ev);
+}
+
+# @public — the milliseconds until something is due that no message brings, a repeat or a frame to be offered again: 0 for
+# now, -1 for nothing.
+fn cyl_due(win): i64 {
+    var now = clock_now_ms();
+    var due = cyl__repeat_in(win, now);
+    if (load64(win + _CW_OWED) == 1) {
+        var left = load64(win + _CW_TRIED) + CYL_AGAIN_MS - now;
+        if (left < 0) { left = 0; }
+        if (due < 0 || left < due) { due = left; }
+    }
+    return due;
+}
+
+# @public — waits until cyl_next may have something, or `ms` milliseconds, -1 for as long as it takes. 1, or 0 when the time
+# passed.
+fn cyl_wait(win, ms): i64 {
+    if (load64(win + _CW_Q_N) > 0 || load64(win + _CW_GONE) == 1) { return 1; }
+    var due = cyl_due(win);
+    var until = ms;
+    if (due >= 0 && (ms < 0 || due < ms)) { until = due; }
+    var r = fd_wait_ready(load64(win + _CW_FD), 0, until);
+    if (r > 0) { return 1; }
+    if (r < 0 && r != 0 - 4) {
+        # A system that cannot wait for this, as AGNOS before 1.57.18: look again soon, and do not spin.
+        if (until < 0 || until > 8) { until = 8; }
+        sleep_ms(until);
+        return 1;
+    }
+    if (due >= 0 && until == due) { return 1; }
+    return 0;
+}
+
+# ---- pixels ----
+
+# @public — where to draw the next frame: rows of cyl_width pixels of 0x00RRGGBB in 32 bits, one behind the other. 0 when
+# there is no place now, because the desktop still reads both frames before; cyl_wait ends when there is.
+# ⚠ Good until cyl_present or cyl_resize. What is in it is anything, unless the window was opened with CYL_KEEP.
+fn cyl_pixels(win): i64 {
+    if (load64(win + _CW_GONE) == 1) { return 0; }
+    if (load64(win + _CW_DESKTOP) == CYL_SETU) { return load64(win + _CW_PIXELS); }
+    #ifdef CYRIUS_TARGET_LINUX
+    return cyl__wayland_pixels(win);
+    #endif
+    return 0;
+}
+
+# @public — 1 when the frame before was shown: a program that draws all the time waits for that, and so draws as often as the
+# screen does.
+fn cyl_shown(win): i64 { return load64(win + _CW_FRAME) == 0 && load64(win + _CW_OWED) == 0; }
+
+# @public — show what was drawn, all of it or a part that changed. 0, or below 0 when there is nobody to show it to.
+fn cyl_present(win): i64 { return cyl_present_part(win, 0, 0, load64(win + _CW_W), load64(win + _CW_H)); }
+fn cyl_present_part(win, x, y, w, h): i64 {
+    if (load64(win + _CW_GONE) == 1) { return 0 - 1; }
+    if (load64(win + _CW_DESKTOP) == CYL_SETU) { return cyl__setu_present(win); }
+    #ifdef CYRIUS_TARGET_LINUX
+    return cyl__wayland_present(win, x, y, w, h);
+    #endif
+    return 0 - 1;
+}
+
+# @public — take the size that the last CYL_EV_RESIZE asked for. 0, and cyl_width and cyl_height are new and so are the
+# pixels; or -1 with everything as it was, when there is no memory. ⚠ On AGNOS without memory of a graphics card it may be
+# a smaller one of the same shape.
+fn cyl_resize(win): i64 {
+    var w = load64(win + _CW_ASK_W);
+    var h = load64(win + _CW_ASK_H);
+    if (w == 0 || load64(win + _CW_GONE) == 1) { return 0 - 1; }
+    if (load64(win + _CW_DESKTOP) == CYL_SETU) { return cyl__setu_resize(win, w, h); }
+    #ifdef CYRIUS_TARGET_LINUX
+    var had_w = load64(win + _CW_W);
+    var had_h = load64(win + _CW_H);
+    if (w == had_w && h == had_h) { return 0; }
+    store64(win + _CW_W, w);
+    store64(win + _CW_H, h);
+    if (cyl__wayland_buffers(win) == 1) { return 0; }
+    store64(win + _CW_W, had_w);
+    store64(win + _CW_H, had_h);
+    #endif
+    return 0 - 1;
+}
+
+# ---- the rest ----
+
+# @public — another title. aethersafha has none of the program's.
+fn cyl_set_title(win, title): i64 {
+    #ifdef CYRIUS_TARGET_LINUX
+    if (load64(win + _CW_DESKTOP) == CYL_WAYLAND) {
+        return cyl__end(win, cyl__text(win, cyl__begin(win, load64(win + _CW_TOP), 2), title));
+    }
+    #endif
+    return 0;
+}
+
+# @public — the cursor over the window, a CylCursor. Cheap to call at every motion: only a change is sent.
+fn cyl_set_cursor(win, cursor): i64 {
+    if (load64(win + _CW_CURSOR) == cursor) { return 0; }
+    store64(win + _CW_CURSOR, cursor);
+    #ifdef CYRIUS_TARGET_LINUX
+    if (load64(win + _CW_DESKTOP) == CYL_WAYLAND) { return cyl__wayland_cursor(win); }
+    #endif
+    return 0;
+}
+
+# @public — end the window and its connection. The record is not to be used again.
+fn cyl_close(win): i64 {
+    if (win == 0) { return 0; }
+    if (load64(win + _CW_DESKTOP) == CYL_SETU) {
+        if (load64(win + _CW_CLIENT) != 0) { setu_client_close(load64(win + _CW_CLIENT)); }
+        store64(win + _CW_CLIENT, 0);
+        store64(win + _CW_GONE, 1);
+        return 0;
+    }
+    #ifdef CYRIUS_TARGET_LINUX
+    cyl__wayland_close(win);
+    #endif
+    return 0;
+}

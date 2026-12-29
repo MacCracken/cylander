@@ -1,0 +1,14 @@
+# smoke.cyr — links the whole library and says which desktop it would take.
+include "src/lib.cyr"
+fn main() {
+    alloc_init();
+    var d = cyl_desktop();
+    var s = "cylander: no desktop on this system\n";
+    if (d == CYL_WAYLAND) { s = "cylander: Wayland\n"; }
+    if (d == CYL_SETU) { s = "cylander: setu\n"; }
+    file_write(1, s, strlen(s));
+    if (d == 100) { return cyl_open(CYL_ANY, "", "", 1, 1, 0, 0, 0); }
+    return 0;
+}
+var r = main();
+sys_exit_group(r);

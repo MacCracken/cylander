@@ -1,0 +1,116 @@
+# wire.cyr — messages of Wayland's wire format, put together and sent.
+#
+# A message is words of 32 bits in the machine's order: the object, then the length in bytes and the request or event,
+# then the arguments. A text is its length with its NUL, the bytes, and padding to a word. A descriptor is not in the
+# bytes at all but goes beside them (SCM_RIGHTS).
+
+fn cyl__pad(n): i64 { return (n + 3) & (0 - 4); }
+
+# Requests are built in the window's own buffer: cyl__begin, then arguments, then cyl__end sends it. Arguments go to
+# where the length so far says.
+fn cyl__begin(win, object, op): i64 {
+    var out = load64(win + _CW_OUT);
+    store32(out, object);
+    store32(out + 4, op);
+    return 8;
+}
+fn cyl__word(win, at, v): i64 {
+    store32(load64(win + _CW_OUT) + at, v);
+    return at + 4;
+}
+# A text of at most 1,000 bytes; a longer one is cut at the start of a character.
+fn cyl__text(win, at, s): i64 {
+    var out = load64(win + _CW_OUT);
+    var n = strlen(s);
+    if (n > 1000) {
+        n = 1000;
+        while (n > 0 && (load8(s + n) & 0xC0) == 0x80) { n = n - 1; }
+    }
+    store32(out + at, n + 1);
+    memset(out + at + 4, 0, cyl__pad(n + 1));
+    memcpy(out + at + 4, s, n);
+    return at + 4 + cyl__pad(n + 1);
+}
+
+#ifdef CYRIUS_TARGET_LINUX
+# How long a desktop that does not read is waited for before the connection counts as lost: one that hangs is not to
+# hang its programs.
+var CYL_SEND_WAIT_MS = 2000;
+
+const _CYL_NO_SIGNAL = 0x4000;
+const _CYL_DONT_WAIT = 0x40;
+
+fn cyl__end(win, at): i64 { return cyl__end_with(win, at, 0 - 1); }
+
+# Sends the message of `at` bytes, and the descriptor `fd` with it unless that is below 0. 1, or 0 when the connection
+# is lost, now or before.
+fn cyl__end_with(win, at, fd): i64 {
+    if (load64(win + _CW_GONE) == 1) { return 0; }
+    var out = load64(win + _CW_OUT);
+    store32(out + 4, (at << 16) | (load32(out + 4) & 0xFFFF));
+    var done = 0;
+    while (done < at) {
+        var iov: i64[2];
+        iov[0] = out + done;
+        iov[1] = at - done;
+        # struct cmsghdr { size_t len; int level, type; } and one descriptor: SOL_SOCKET, SCM_RIGHTS
+        var beside: i64[3];
+        beside[0] = 20;
+        store32(&beside + 8, 1);
+        store32(&beside + 12, 1);
+        beside[2] = 0;
+        store32(&beside + 16, fd);
+        var m: i64[7];
+        m[0] = 0; m[1] = 0;
+        m[2] = &iov;
+        m[3] = 1;
+        m[4] = 0; m[5] = 0; m[6] = 0;
+        # With the first byte that goes, and not again
+        if (fd >= 0 && done == 0) { m[4] = &beside; m[5] = 24; }
+        var n = sys_sendmsg(load64(win + _CW_FD), &m, _CYL_NO_SIGNAL | _CYL_DONT_WAIT);
+        if (n > 0) { done = done + n; }
+        elif (n == 0 - 11) {
+            if (fd_wait_ready(load64(win + _CW_FD), 1, CYL_SEND_WAIT_MS) <= 0) { return cyl__lost(win); }
+        }
+        elif (n != 0 - 4) { return cyl__lost(win); }
+    }
+    return 1;
+}
+
+fn cyl__lost(win): i64 {
+    store64(win + _CW_GONE, 1);
+    return 0;
+}
+
+# Requests with no argument, and with one word.
+fn cyl__ask0(win, object, op): i64 { return cyl__end(win, cyl__begin(win, object, op)); }
+fn cyl__ask1(win, object, op, a): i64 { return cyl__end(win, cyl__word(win, cyl__begin(win, object, op), a)); }
+fn cyl__ask2(win, object, op, a, b): i64 {
+    return cyl__end(win, cyl__word(win, cyl__word(win, cyl__begin(win, object, op), a), b));
+}
+
+# ---- the ids of objects, which the client gives ----
+
+const _CYL_FREE_IDS = 64;
+
+fn cyl__id(win): i64 {
+    var n = load64(win + _CW_FREE_N);
+    if (n > 0) {
+        store64(win + _CW_FREE_N, n - 1);
+        return load64(load64(win + _CW_FREE) + 8 * (n - 1));
+    }
+    n = load64(win + _CW_NEXT_ID);
+    store64(win + _CW_NEXT_ID, n + 1);
+    return n;
+}
+
+# The desktop has forgotten the object, so its id is free. Every frame takes one: without this they would run out one day.
+fn cyl__id_back(win, id): i64 {
+    if (id < 2 || id >= load64(win + _CW_NEXT_ID)) { return 0; }
+    var n = load64(win + _CW_FREE_N);
+    if (n >= _CYL_FREE_IDS) { return 0; }
+    store64(load64(win + _CW_FREE) + 8 * n, id);
+    store64(win + _CW_FREE_N, n + 1);
+    return 1;
+}
+#endif

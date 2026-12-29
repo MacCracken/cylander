@@ -1,0 +1,58 @@
+# @public — cylander EVENTS: what a window tells its program.
+# event.cyr — one record for every kind, in the order things happened.
+#
+# The five programs this came from had a mask of what is pending and a queue for keys and another for the pointer, so
+# that a click and a key pressed one after the other could not be told apart. Here there is one queue.
+
+enum CylEventKind {
+    # A key. `code` is Linux's keycode (KEY_A = 30), `usage` the USB HID usage of the same key (0x04), `value` 1 for a
+    # press, 2 for a repeat of a key that is held, 0 for a release; `mods` is what is held besides, a CylMod mask.
+    # ⚠ Both are the KEY, not the character on it: which that is depends on the layout, and is the program's to know.
+    CYL_EV_KEY      = 1;
+    # The pointer is at `x`, `y`: pixels from the window's upper left corner, and below 0 or past the window while a button
+    # is held that was pressed in it.
+    CYL_EV_MOTION   = 2;
+    # A button, `value` 1 pressed or 0 released, at `x`, `y`. `code` is 1 left, 2 right, 3 middle, 4 back, 5 forward.
+    CYL_EV_BUTTON   = 3;
+    # The wheel, at `x`, `y`. `value` is 120 for one detent, away from the user positive; a finger on a touchpad gives small
+    # parts of it. `px` is the distance in 1/256 pixel that the desktop says the content should move, with the same sign.
+    # `code` is 1 when it came from a finger or another device without detents.
+    CYL_EV_WHEEL    = 4;
+    CYL_EV_WHEEL_H  = 5;              # the same sideways: to the left positive
+    CYL_EV_POINTER  = 6;              # the pointer came into the window, `value` 1, or left it, 0
+    CYL_EV_FOCUS    = 7;              # the keyboard came, 1, or went, 0. Nothing is held any more when it went
+    # The desktop asks for the size `x` by `y`. Nothing changes until the program calls cyl_resize.
+    CYL_EV_RESIZE   = 8;
+    CYL_EV_CLOSE    = 9;              # the user closed the window; the program decides what that means
+}
+
+enum CylMod {
+    CYL_SHIFT = 1;
+    CYL_ALT   = 2;
+    CYL_CTRL  = 4;
+    CYL_SUPER = 8;
+}
+
+# An event, 72 bytes that the caller owns.
+enum CylEventField {
+    CYL_E_KIND  = 0;
+    CYL_E_CODE  = 8;
+    CYL_E_VALUE = 16;
+    CYL_E_MODS  = 24;
+    CYL_E_X     = 32;
+    CYL_E_Y     = 40;
+    CYL_E_USAGE = 48;
+    CYL_E_PX    = 56;
+    CYL_E_TIME  = 64;                 # when it was read, in the milliseconds of clock_now_ms
+    CYL_EVENT_SIZE = 72;
+}
+
+fn cyl_event_kind(ev): i64  { return load64(ev + CYL_E_KIND); }
+fn cyl_event_code(ev): i64  { return load64(ev + CYL_E_CODE); }
+fn cyl_event_value(ev): i64 { return load64(ev + CYL_E_VALUE); }
+fn cyl_event_mods(ev): i64  { return load64(ev + CYL_E_MODS); }
+fn cyl_event_x(ev): i64     { return load64(ev + CYL_E_X); }
+fn cyl_event_y(ev): i64     { return load64(ev + CYL_E_Y); }
+fn cyl_event_usage(ev): i64 { return load64(ev + CYL_E_USAGE); }
+fn cyl_event_px(ev): i64    { return load64(ev + CYL_E_PX); }
+fn cyl_event_time(ev): i64  { return load64(ev + CYL_E_TIME); }

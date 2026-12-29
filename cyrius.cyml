@@ -1,0 +1,36 @@
+[package]
+name = "cylander"
+version = "${file:VERSION}"
+description = "cylander — one window for a Cyrius program, on Wayland and on the AGNOS desktop: pixels out, keys and pointer in, behind one contract. No libwayland."
+license = "GPL-3.0-only"
+repository = "https://github.com/MacCracken/cylander"
+language = "cyrius"
+cyrius = "6.7.24"
+
+[build]
+entry = "programs/smoke.cyr"
+output = "build/cylander-smoke"
+
+# In the order of the includes: a module may use the constants of those before it.
+[lib]
+modules = [
+    "src/event.cyr",
+    "src/keys.cyr",
+    "src/window.cyr",
+    "src/wire.cyr",
+    "src/wayland.cyr",
+    "src/desktop.cyr",
+    "src/open.cyr",
+]
+
+[deps]
+stdlib = ["string", "alloc", "io", "syscalls", "chrono", "mmap"]
+
+# The other desktop: the client of aethersafha's display protocol.
+[deps.setu]
+git = "https://github.com/MacCracken/setu.git"
+tag = "0.9.2"
+modules = ["dist/setu.cyr"]
+
+[test]
+stdlib = ["assert", "fmt"]

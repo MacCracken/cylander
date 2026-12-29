@@ -1,0 +1,8 @@
+# lib.cyr — the includes, for this repository's own programs and tests. A consumer takes dist/cylander.cyr.
+include "src/event.cyr"
+include "src/keys.cyr"
+include "src/window.cyr"
+include "src/wire.cyr"
+include "src/wayland.cyr"
+include "src/desktop.cyr"
+include "src/open.cyr"

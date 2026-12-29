@@ -1,0 +1,280 @@
+# window.cyr — the record of a window, and what both desktops share: the queue of events, the modifiers, the key that
+# is held, and the pointer.
+#
+# Everything a window has is in its record and nothing is global, so a test can have a window of its own for every case.
+
+# Why cyl_open gave no window.
+enum CylErr {
+    CYL_OK              = 0;
+    CYL_ERR_MEMORY      = 1;
+    CYL_ERR_NO_DESKTOP  = 2;          # none was found, or there is none for this system
+    CYL_ERR_CONNECT     = 3;          # it is named, and does not answer
+    CYL_ERR_REFUSED     = 4;          # it answered, and lacks something or ended the connection
+    CYL_ERR_ARGUMENT    = 5;
+}
+
+enum CylDesktop {
+    CYL_ANY     = 0;
+    CYL_WAYLAND = 1;
+    CYL_SETU    = 2;                  # aethersafha
+}
+
+# What a program may ask for, `flags` of cyl_open.
+enum CylFlag {
+    # Every buffer that cyl_pixels hands out has the last frame in it, for a program that draws only what changed.
+    CYL_KEEP      = 1;
+    # No repeats: for a program that makes its own, or wants none.
+    CYL_NO_REPEAT = 2;
+}
+
+enum CylCursor {
+    CYL_CURSOR_ARROW = 0;
+    CYL_CURSOR_TEXT  = 1;
+    CYL_CURSOR_HAND  = 2;
+    CYL_CURSOR_NONE  = 3;
+}
+
+# The longest side a window may have.
+const CYL_SIDE_MAX = 16384;
+
+# The events that wait. A program's queue is filled only when it is empty, by one read of at most _CYL_READ bytes, and
+# no message shorter than 16 bytes makes more than two events, so it cannot run over.
+const _CYL_QUEUE = 1200;
+const _CYL_READ = 8192;
+const _CYL_SEND = 4200;
+
+enum CylWindow {
+    _CW_DESKTOP = 0;
+    _CW_GONE = 8;                     # the connection is over
+    _CW_W = 16;                       # the size that is drawn
+    _CW_H = 24;
+    _CW_ASK_W = 32;                   # the one the desktop asks for
+    _CW_ASK_H = 40;
+    _CW_ASKED = 48;                   # it was put into the queue
+    _CW_MIN_W = 56;
+    _CW_MIN_H = 64;
+    _CW_FLAGS = 72;
+    _CW_FOCUS = 80;
+    _CW_CURSOR = 88;
+    _CW_HELD = 96;                    # one bit for each modifier key
+    _CW_MODS = 104;
+    _CW_X = 112;
+    _CW_Y = 120;
+    _CW_INSIDE = 128;
+    _CW_REP_KEY = 136;                # the usage that repeats, or 0
+    _CW_REP_CODE = 144;
+    _CW_REP_AT = 152;
+    _CW_REP_AFTER = 160;
+    _CW_REP_EVERY = 168;
+    _CW_Q = 176;
+    _CW_Q_FROM = 184;
+    _CW_Q_N = 192;
+    _CW_FD = 200;
+    # Wayland
+    _CW_IN = 208;                     # bytes read and not taken yet, and how many
+    _CW_IN_N = 216;
+    _CW_OUT = 224;
+    _CW_NEXT_ID = 232;
+    _CW_FREE = 240;                   # ids that may be used again, and how many
+    _CW_FREE_N = 248;
+    _CW_REGISTRY = 256;
+    _CW_SYNC = 264;                   # the callback that is waited for, or 0
+    _CW_COMPOSITOR = 272;
+    _CW_COMPOSITOR_V = 280;
+    _CW_SHM = 288;
+    _CW_WM = 296;
+    _CW_SEAT = 304;
+    _CW_SEAT_V = 312;
+    _CW_DECORATION = 320;             # the manager, and the object for this window
+    _CW_DECOR = 328;
+    _CW_SHAPES = 336;                 # the cursor-shape manager, and its device for the pointer
+    _CW_SHAPER = 344;
+    _CW_SURFACE = 352;
+    _CW_XDG = 360;
+    _CW_TOP = 368;
+    _CW_KEYBOARD = 376;
+    _CW_POINTER = 384;
+    _CW_ENTERED = 392;                # the serial of the pointer's last entry
+    _CW_CONFIGURED = 400;
+    _CW_FRAME = 408;                  # the callback of the last frame, or 0 once it was shown
+    _CW_BUF = 416;                    # two buffers, and which of them the desktop has
+    _CW_BUF2 = 424;
+    _CW_BUSY = 432;
+    _CW_BUSY2 = 440;
+    _CW_MAP = 448;                    # their pixels, one behind the other
+    _CW_MAP_SIZE = 456;
+    _CW_DRAW = 464;                   # the buffer handed out, 0 or 1, or -1
+    _CW_LAST = 472;                   # the one shown last, or -1
+    _CW_ARROW = 480;                  # a surface with a cursor of our own, or 0
+    _CW_WHEEL_V = 488;                # the wheel since the last frame event: value and px, down and across
+    _CW_WHEEL_VPX = 496;
+    _CW_WHEEL_H = 504;
+    _CW_WHEEL_HPX = 512;
+    _CW_WHEEL_FINE = 520;
+    _CW_WHEEL_STEP = 528;             # the desktop said how many detents: 1 down, 2 across
+    # setu
+    _CW_CLIENT = 536;
+    _CW_MSG = 544;
+    _CW_PIXELS = 552;
+    _CW_ROOM = 560;
+    _CW_OWED = 568;                   # a frame that was not taken, and when that was
+    _CW_TRIED = 576;
+    CYL_WINDOW_SIZE = 584;
+}
+
+# A record with nothing in it, or 0.
+fn cyl__new(desktop, w, h, flags): i64 {
+    var win = alloc(CYL_WINDOW_SIZE);
+    var q = alloc(_CYL_QUEUE * CYL_EVENT_SIZE);
+    if (win == 0 || q == 0) { return 0; }
+    memset(win, 0, CYL_WINDOW_SIZE);
+    store64(win + _CW_DESKTOP, desktop);
+    store64(win + _CW_W, w);
+    store64(win + _CW_H, h);
+    store64(win + _CW_FLAGS, flags);
+    store64(win + _CW_Q, q);
+    store64(win + _CW_FD, 0 - 1);
+    store64(win + _CW_REP_AFTER, 400);
+    store64(win + _CW_REP_EVERY, 33);
+    store64(win + _CW_DRAW, 0 - 1);
+    store64(win + _CW_LAST, 0 - 1);
+    return win;
+}
+
+# Puts an event into the queue. One that has no room is dropped.
+fn cyl__push(win, kind, code, value, usage, px): i64 {
+    var n = load64(win + _CW_Q_N);
+    if (n >= _CYL_QUEUE) { return 0; }
+    var ev = load64(win + _CW_Q) + (load64(win + _CW_Q_FROM) + n) % _CYL_QUEUE * CYL_EVENT_SIZE;
+    store64(ev + CYL_E_KIND, kind);
+    store64(ev + CYL_E_CODE, code);
+    store64(ev + CYL_E_VALUE, value);
+    store64(ev + CYL_E_MODS, load64(win + _CW_MODS));
+    store64(ev + CYL_E_X, load64(win + _CW_X));
+    store64(ev + CYL_E_Y, load64(win + _CW_Y));
+    store64(ev + CYL_E_USAGE, usage);
+    store64(ev + CYL_E_PX, px);
+    store64(ev + CYL_E_TIME, clock_now_ms());
+    store64(win + _CW_Q_N, n + 1);
+    return ev;
+}
+
+fn cyl__pop(win, out): i64 {
+    var n = load64(win + _CW_Q_N);
+    if (n == 0) { return 0; }
+    var from = load64(win + _CW_Q_FROM);
+    memcpy(out, load64(win + _CW_Q) + from * CYL_EVENT_SIZE, CYL_EVENT_SIZE);
+    store64(win + _CW_Q_FROM, (from + 1) % _CYL_QUEUE);
+    store64(win + _CW_Q_N, n - 1);
+    return 1;
+}
+
+# ---- keys ----
+
+# A key went down or up: `usage` or `code` may be 0 for one the tables do not have.
+fn cyl__key(win, code, usage, down): i64 {
+    var bit = 0;
+    if (cyl__mod_of(usage) != 0) {
+        bit = 1 << (usage - 0xE0);
+        var held = load64(win + _CW_HELD) | bit;
+        if (down == 0) { held = held ^ bit; }
+        store64(win + _CW_HELD, held);
+        # Wayland says itself what is held, in an event of its own, and knows of keys that were pressed elsewhere.
+        if (load64(win + _CW_DESKTOP) == CYL_SETU) { cyl__mods_from_held(win); }
+    }
+    if (down == 0) {
+        if (load64(win + _CW_REP_CODE) == code) { store64(win + _CW_REP_CODE, 0); }
+        return cyl__push(win, CYL_EV_KEY, code, 0, usage, 0);
+    }
+    if (cyl__is_still(usage) == 0) {
+        store64(win + _CW_REP_CODE, code);
+        store64(win + _CW_REP_KEY, usage);
+        store64(win + _CW_REP_AT, clock_now_ms() + load64(win + _CW_REP_AFTER));
+    }
+    return cyl__push(win, CYL_EV_KEY, code, 1, usage, 0);
+}
+
+fn cyl__mods_from_held(win): i64 {
+    var m = 0;
+    var u = 0xE0;
+    while (u <= 0xE7) {
+        if ((load64(win + _CW_HELD) & (1 << (u - 0xE0))) != 0) { m = m | cyl__mod_of(u); }
+        u = u + 1;
+    }
+    store64(win + _CW_MODS, m);
+    return m;
+}
+
+# The keyboard came or went. With it go the releases of what is held, so nothing is.
+fn cyl__focus(win, has): i64 {
+    store64(win + _CW_HELD, 0);
+    store64(win + _CW_MODS, 0);
+    store64(win + _CW_REP_CODE, 0);
+    if (load64(win + _CW_FOCUS) == has) { return 0; }
+    store64(win + _CW_FOCUS, has);
+    return cyl__push(win, CYL_EV_FOCUS, 0, has, 0, 0);
+}
+
+# The milliseconds until the held key repeats, or -1.
+fn cyl__repeat_in(win, now): i64 {
+    if (load64(win + _CW_REP_CODE) == 0) { return 0 - 1; }
+    if (load64(win + _CW_REP_EVERY) <= 0) { return 0 - 1; }
+    if ((load64(win + _CW_FLAGS) & CYL_NO_REPEAT) != 0) { return 0 - 1; }
+    var left = load64(win + _CW_REP_AT) - now;
+    if (left < 0) { return 0; }
+    return left;
+}
+
+# Puts a repeat that is due into the queue. ⚠ One, however long it has been: a program that was busy for a second is not
+# to get thirty at once.
+fn cyl__repeat(win, now): i64 {
+    if (cyl__repeat_in(win, now) != 0) { return 0; }
+    store64(win + _CW_REP_AT, now + load64(win + _CW_REP_EVERY));
+    return cyl__push(win, CYL_EV_KEY, load64(win + _CW_REP_CODE), 2, load64(win + _CW_REP_KEY), 0);
+}
+
+# ---- the pointer ----
+
+fn cyl__move(win, x, y): i64 {
+    store64(win + _CW_X, x);
+    store64(win + _CW_Y, y);
+    # Of several in a row only the last is of use to anybody.
+    var n = load64(win + _CW_Q_N);
+    if (n > 0) {
+        var last = load64(win + _CW_Q) + (load64(win + _CW_Q_FROM) + n - 1) % _CYL_QUEUE * CYL_EVENT_SIZE;
+        if (load64(last + CYL_E_KIND) == CYL_EV_MOTION) {
+            store64(last + CYL_E_X, x);
+            store64(last + CYL_E_Y, y);
+            store64(last + CYL_E_TIME, clock_now_ms());
+            return last;
+        }
+    }
+    return cyl__push(win, CYL_EV_MOTION, 0, 0, 0, 0);
+}
+
+# ---- sizes ----
+
+# The desktop asks for w by h; 0 leaves a side to the program. A side that no window has is passed over.
+fn cyl__ask(win, w, h): i64 {
+    if (w == 0) { w = load64(win + _CW_W); }
+    if (h == 0) { h = load64(win + _CW_H); }
+    if (w < 1 || w > CYL_SIDE_MAX || h < 1 || h > CYL_SIDE_MAX) { return 0; }
+    if (w < load64(win + _CW_MIN_W)) { w = load64(win + _CW_MIN_W); }
+    if (h < load64(win + _CW_MIN_H)) { h = load64(win + _CW_MIN_H); }
+    store64(win + _CW_ASK_W, w);
+    store64(win + _CW_ASK_H, h);
+    store64(win + _CW_ASKED, 0);
+    return 1;
+}
+
+# Puts the size asked for into the queue, behind everything else and once: of a dragged edge the last one counts.
+fn cyl__tell_size(win): i64 {
+    if (load64(win + _CW_ASKED) == 1) { return 0; }
+    store64(win + _CW_ASKED, 1);
+    var w = load64(win + _CW_ASK_W);
+    var h = load64(win + _CW_ASK_H);
+    if (w == 0 || (w == load64(win + _CW_W) && h == load64(win + _CW_H))) { return 0; }
+    var ev = cyl__push(win, CYL_EV_RESIZE, 0, 0, 0, 0);
+    if (ev != 0) { store64(ev + CYL_E_X, w); store64(ev + CYL_E_Y, h); }
+    return ev;
+}
