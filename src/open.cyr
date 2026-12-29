@@ -263,6 +263,14 @@ fn cyl_set_cursor(win, cursor): i64 {
     return 0;
 }
 
+# @public — the name of the theme that the desktop shows, for a window opened with CYL_THEME: one of rupa's, such as
+# "shanta-light". "" from a desktop that does not say: aethersafha before 0.19.1, and any on Wayland. 0.3.0
+# ⚠ It may be one that the program does not know. The one it had is then the better choice than none.
+fn cyl_theme(win): i64 {
+    if ((load64(win + _CW_FLAGS) & CYL_THEME) == 0 || load64(win + _CW_CLIENT) == 0) { return ""; }
+    return setu_client_theme(load64(win + _CW_CLIENT));
+}
+
 # @public — whether the desktop does something that not all of them do, one of CylHas: 1 or 0.
 fn cyl_has(win, what): i64 {
     var wayland = load64(win + _CW_DESKTOP) == CYL_WAYLAND;
@@ -271,6 +279,7 @@ fn cyl_has(win, what): i64 {
         if (load64(win + _CW_CLIP) != 0) { return takhti_there(load64(win + _CW_CLIP)); }
         return load64(win + _CW_DATA) != 0;
     }
+    if (what == CYL_HAS_THEME) { return load8(cyl_theme(win)) != 0; }
     if (what < CYL_HAS_CTRL || what > CYL_STAYS) { return 0; }
     return wayland;
 }

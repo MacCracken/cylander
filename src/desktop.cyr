@@ -3,7 +3,7 @@
 # setu's client does the talking. What is here is what a window has besides: pixels to draw into, a frame that has to
 # wait, and the same events as elsewhere.
 #
-# ⚠ WHAT THIS DESKTOP DOES NOT HAVE (setu 0.10.0): a title of the program's own, a smallest size, a cursor but the
+# ⚠ WHAT THIS DESKTOP DOES NOT HAVE (setu 0.11.0): a title of the program's own, a smallest size, a cursor but the
 # arrow, a sign that the pointer left, a wheel in parts of a detent, and any key while Ctrl is held but C, X, V and A,
 # and those with CYL_CLIPBOARD only. What is asked for and cannot be had is passed over.
 
@@ -42,6 +42,16 @@ fn cyl__setu_open(win, c): i64 {
     if (load64(win + _CW_MSG) == 0) { return CYL_ERR_MEMORY; }
     # A window that there is no buffer for would never be seen: it opens smaller.
     if (cyl__setu_resize(win, load64(win + _CW_W), load64(win + _CW_H)) < 0) { return CYL_ERR_MEMORY; }
+    if ((load64(win + _CW_FLAGS) & CYL_THEME) != 0) {
+        # The surface is made now and not with the first frame: the theme comes with the answer to that, and the first
+        # frame is to have it.
+        setu_client_request_theme(c);
+        var wait = SETU_READ_DEFAULT_MS;
+        SETU_READ_DEFAULT_MS = CYL_FIRST_MS;
+        var made = setu_client_open(c, load64(win + _CW_W), load64(win + _CW_H));
+        SETU_READ_DEFAULT_MS = wait;
+        if (made < 0) { return CYL_ERR_REFUSED; }
+    }
     return CYL_OK;
 }
 
@@ -110,6 +120,7 @@ fn cyl__setu_px(v): i64 {
 
 fn cyl__setu_take(win, kind, a, b): i64 {
     if (kind == SETU_CLOSE) { return cyl__push(win, CYL_EV_CLOSE, 0, 0, 0, 0); }
+    if (kind == SETU_THEME) { return cyl__push(win, CYL_EV_THEME, 0, 0, 0, 0); }
     if (kind == SETU_CONFIGURE) { if (a < 1 || b < 1) { return 0; } return cyl__ask(win, a, b); }
     if (kind == SETU_INPUT_FOCUS) { return cyl__focus(win, a != 0); }
     if (kind == SETU_INPUT_KEY) {

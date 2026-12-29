@@ -2,6 +2,19 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/), and versions follow [SemVer](https://semver.org/).
 
+## [0.3.0] - 2026-12-29
+
+The desktop's theme. A program that does not ask for it sees no difference.
+
+### Added
+- `CYL_THEME` for `cyl_open`, and with it `cyl_theme`, the name of the theme that the desktop shows, one of rupa's, and the event `CYL_EV_THEME` when it changes.
+  `CYL_HAS_THEME` for `cyl_has`. The name is there when `cyl_open` returns, so the first frame can have it
+- On aethersafha by setu 0.11.0, from aethersafha 0.19.1 on. An older one, and Wayland, does not say: `cyl_theme` is `""`
+
+### Changed
+- setu 0.10.0 → 0.11.0
+- ⚠ With `CYL_THEME` the window is made by `cyl_open` and not by the first frame, and aethersafha waits 10 seconds for that. Open it when there is something to draw
+
 ## [0.2.1] - 2026-12-29
 
 What crab, puka, jalwa and thoth needed when their windows moved here. abacus, built with 0.2.0 before, needed no change.

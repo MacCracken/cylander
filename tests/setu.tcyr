@@ -17,6 +17,7 @@ enum Saw {
     D_DEAF = 56;
 }
 var S = 0;
+var OLD = 0;                      # 1: a desktop that knows of no theme
 var T_PIPE = 0;
 var T_PID = 0;
 var T_WIN = 0;
@@ -44,6 +45,10 @@ fn serve(listener, pipe) {
             var kind = setu_msg_kind(m);
             if (kind == SETU_CREATE_SURFACE) {
                 store64(S + D_FLAGS, setu_msg_arg(m, 2));
+                # As aethersafha does: ahead of the answer, and only when it was asked for
+                if ((setu_msg_arg(m, 2) & SETU_SURF_THEME) != 0 && OLD == 0) {
+                    setu_send(fd, setu_theme_into(setu_msg_new(), 9, "shanta-light"));
+                }
                 setu_send(fd, setu_surface_created(9));
             }
             if (kind == SETU_ATTACH) { w = setu_msg_arg(m, 1); h = setu_msg_arg(m, 2); buf = setu_msg_arg(m, 5); }
@@ -157,6 +162,45 @@ fn t_frames() {
     assert_eq(next(&ev), CYL_EV_CLOSE, "a close");
     stop();
     assert_eq(load64(S + D_BYE), 1, "and the end");
+    return 0;
+}
+
+fn t_theme() {
+    var ev[72];
+    assert(start(300, 200, 0, 0, CYL_THEME) != 0, "a window that follows the theme");
+    assert_eq(load64(S + D_FLAGS) & SETU_SURF_THEME, SETU_SURF_THEME, "it asked for it");
+    assert_eq(load64(S + D_COMMITS), 0, "before anything is drawn");
+    assert_streq(cyl_theme(T_WIN), "shanta-light", "the theme is known");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_THEME), 1, "and said to be");
+    assert_eq(cyl_next(T_WIN, &ev), 0, "which is no event");
+    assert_eq(show(0x77), 0, "the first frame");
+    assert(seen(D_COMMITS, 1), "arrives as ever");
+    assert_eq(load64(S + D_W), 300, "in its width");
+    says(setu_input_focus(9, 1));
+    says(setu_theme_into(setu_msg_new(), 9, "mudra-dark"));
+    assert_eq(next(&ev), CYL_EV_FOCUS, "among other things");
+    cyl_forget(T_WIN);
+    assert_eq(next(&ev), CYL_EV_THEME, "another theme is an event");
+    assert_streq(cyl_theme(T_WIN), "mudra-dark", "and its name is there");
+    assert_streq(cyl_event_name(CYL_EV_THEME), "theme", "for a log too");
+    stop();
+
+    start(300, 200, 0, 0, 0);
+    show(1);
+    seen(D_COMMITS, 1);
+    assert_eq(load64(S + D_FLAGS) & SETU_SURF_THEME, 0, "a program that does not ask");
+    assert_streq(cyl_theme(T_WIN), "", "is told nothing");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_THEME), 0, "and knows it");
+    stop();
+
+    OLD = 1;
+    assert(start(300, 200, 0, 0, CYL_THEME) != 0, "a desktop that does not know the question");
+    OLD = 0;
+    assert_streq(cyl_theme(T_WIN), "", "does not say");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_THEME), 0, "so there is none to follow");
+    assert_eq(show(2), 0, "and the window is a window");
+    assert(seen(D_COMMITS, 1), "all the same");
+    stop();
     return 0;
 }
 
@@ -469,6 +513,7 @@ fn main() {
     S = cyr_mmap(0, 4096, 3, 0x21, 0 - 1, 0);
     t_none();
     t_frames();
+    t_theme();
     t_input();
     t_no_large_buffer();
     t_lost_release();

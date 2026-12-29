@@ -27,6 +27,7 @@ enum CylEventKind {
     CYL_EV_CLOSE    = 9;              # the user closed the window; the program decides what that means
     # The text that cyl_paste asked for is there: cyl_pasted, `value` bytes. 0.2.0
     CYL_EV_PASTE    = 10;
+    CYL_EV_THEME    = 11;             # the desktop shows another theme now: cyl_theme. 0.3.0
 }
 
 enum CylMod {
@@ -72,5 +73,6 @@ fn cyl_event_name(kind): i64 {
     if (kind == CYL_EV_RESIZE)  { return "resize"; }
     if (kind == CYL_EV_CLOSE)   { return "close"; }
     if (kind == CYL_EV_PASTE)   { return "paste"; }
+    if (kind == CYL_EV_THEME)   { return "theme"; }
     return "";
 }

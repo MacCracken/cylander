@@ -38,6 +38,7 @@ loop {
 | A new size, a least size, closing | yes | yes; the least size is kept by the program only |
 | Title, cursor (arrow, text, hand, none) | yes | no |
 | Copy and paste of text, with `CYL_CLIPBOARD` | yes, as long as the window is there | yes, and the desktop keeps it |
+| The desktop's theme, with `CYL_THEME` | no: Wayland has no word for it | yes, by its name in rupa, and every change |
 | A frame with a title bar | where the desktop draws one | yes |
 | Pixels with an alpha of their own, with `CYL_PREMULTIPLIED` | no | yes |
 
@@ -77,7 +78,7 @@ it first. On aethersafha this is [takhti](https://github.com/MacCracken/takhti).
 ```toml
 [deps.setu]
 git = "https://github.com/MacCracken/setu.git"
-tag = "0.10.0"
+tag = "0.11.0"
 modules = ["dist/setu.cyr"]
 
 [deps.takhti]
@@ -87,7 +88,7 @@ modules = ["dist/takhti.cyr"]
 
 [deps.cylander]
 git = "https://github.com/MacCracken/cylander.git"
-tag = "0.2.1"
+tag = "0.3.0"
 modules = ["dist/cylander.cyr"]
 ```
 

@@ -32,6 +32,9 @@ enum CylFlag {
     # program that is opaque. aethersafha then puts the window on the screen by blending, which its graphics card does.
     # On Wayland that byte is not read. 0.2.1
     CYL_PREMULTIPLIED = 8;
+    # The program follows the desktop's theme: cyl_theme has its name as soon as the window is there, and CYL_EV_THEME
+    # says that it changed. 0.3.0
+    CYL_THEME = 16;
 }
 
 enum CylCursor {
@@ -48,6 +51,7 @@ enum CylHas {
     CYL_HAS_CURSOR = 3;               # cyl_set_cursor is seen
     CYL_HAS_LEAVE  = 4;               # it is told when the pointer leaves
     CYL_HAS_CLIPBOARD = 6;            # there is one now. aethersafha says so with the keyboard, so not at once
+    CYL_HAS_THEME = 7;                # it says which theme it shows, to a window opened with CYL_THEME
     CYL_STAYS      = 5;               # the last frame stays when the program has ended, until the user closes it
 }
 

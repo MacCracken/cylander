@@ -57,6 +57,11 @@ fn window_present(win, surf, font): i64 {
 ⚠ `dh_clipboard_set` also tells the loop when to look again though the descriptor says nothing. Without it a paste on
 Wayland waits for the next event, and so does a frame that setu could not take.
 
+**The desktop's theme.** Add `CYL_THEME` to the flags. `cyl_theme(win)` has its name as soon as the window is there, "" from a desktop that
+does not say, and `rupa_theme_by_name` the colours for it. Where the poll meets a `CYL_EV_THEME`, set the new theme and hand dhancha a
+`WINDOW_CONFIGURE` in the size the window has: everything is drawn again. abacus does it so (`src/window/shell.cyr`), and lets
+its user choose another theme for it alone.
+
 ⚠ `CYL_NO_REPEAT`: dhancha repeats held keys itself, and would take one of ours for a second press.
 
 A finger on a touchpad moves by less than a detent at a time, and the lines above drop that. A program that wants it adds
