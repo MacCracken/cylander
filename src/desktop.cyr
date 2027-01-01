@@ -3,9 +3,9 @@
 # setu's client does the talking. What is here is what a window has besides: pixels to draw into, a frame that has to
 # wait, and the same events as elsewhere.
 #
-# ⚠ WHAT THIS DESKTOP DOES NOT HAVE (setu 0.11.0): a title of the program's own, a smallest size, a cursor but the
-# arrow, a sign that the pointer left, a wheel in parts of a detent, and any key while Ctrl is held but C, X, V and A,
-# and those with CYL_CLIPBOARD only. What is asked for and cannot be had is passed over.
+# ⚠ WHAT THIS DESKTOP DOES NOT HAVE: a smallest size, a sign that the pointer left, and a wheel in parts of a detent.
+# A title, a cursor and the keys with Ctrl it has if it says so, and aethersafha up to 0.19.9 does not: from there come
+# only Ctrl with C, X, V and A, with CYL_CLIPBOARD. What is asked for and cannot be had is passed over.
 
 # How long a frame that was not taken waits before it is offered again.
 var CYL_AGAIN_MS = 50;
@@ -33,6 +33,11 @@ fn cyl__setu_open(win, c): i64 {
     store64(win + _CW_MSG, setu_msg_new());
     # Releases too: they say when Shift goes up and when a key stops repeating.
     setu_client_request_keys(c);
+    # What it can do is asked of every desktop. An older one does not know the question and says nothing, which is the
+    # answer: it can do none of it.
+    setu_client_request_caps(c);
+    if ((load64(win + _CW_FLAGS) & CYL_CHORDS) != 0) { setu_client_request_chords(c); }
+    if ((load64(win + _CW_FLAGS) & CYL_THEME) != 0) { setu_client_request_theme(c); }
     if ((load64(win + _CW_FLAGS) & CYL_PREMULTIPLIED) != 0) { setu_client_request_premultiplied(c); }
     if ((load64(win + _CW_FLAGS) & CYL_CLIPBOARD) != 0) {
         setu_client_request_clipboard(c);
@@ -42,10 +47,9 @@ fn cyl__setu_open(win, c): i64 {
     if (load64(win + _CW_MSG) == 0) { return CYL_ERR_MEMORY; }
     # A window that there is no buffer for would never be seen: it opens smaller.
     if (cyl__setu_resize(win, load64(win + _CW_W), load64(win + _CW_H)) < 0) { return CYL_ERR_MEMORY; }
-    if ((load64(win + _CW_FLAGS) & CYL_THEME) != 0) {
-        # The surface is made now and not with the first frame: the theme comes with the answer to that, and the first
-        # frame is to have it.
-        setu_client_request_theme(c);
+    if ((load64(win + _CW_FLAGS) & (CYL_THEME | CYL_CHORDS)) != 0) {
+        # The surface is made now and not with the first frame. The theme comes with the answer to that, and the first
+        # frame is to have it; and a program that wants the keys with Ctrl may say in it whether they come.
         var wait = SETU_READ_DEFAULT_MS;
         SETU_READ_DEFAULT_MS = CYL_FIRST_MS;
         var made = setu_client_open(c, load64(win + _CW_W), load64(win + _CW_H));
@@ -105,10 +109,44 @@ fn cyl__setu_read(win): i64 {
 fn cyl__let_go(win): i64 {
     var u = 1;
     while (u <= 255) {
-        if ((load64(win + _CW_DOWN + 8 * (u / 64)) & (1 << (u % 64))) != 0) { cyl__key(win, cyl_keycode(u), u, 0); }
+        var is = (load64(win + _CW_DOWN + 8 * (u / 64)) & (1 << (u % 64))) != 0;
+        if (is) { cyl__key(win, cyl_keycode(u), u, 0, 0 - 1); }
         u = u + 1;
     }
+    # And of a modifier that no key of its own told of, only the word with another.
+    store64(win + _CW_HELD, 0);
+    store64(win + _CW_MODS, 0);
     return 0;
+}
+
+# Whether this window gets its keys with Ctrl. The desktop then says with every key what is held.
+fn cyl__setu_chords(win): i64 {
+    if ((load64(win + _CW_FLAGS) & CYL_CHORDS) == 0) { return 0; }
+    return setu_client_can(load64(win + _CW_CLIENT), SETU_CAP_CHORDS);
+}
+
+# What the word of a key says is held, as a CylMod mask.
+fn cyl__setu_mods(word): i64 {
+    var m = 0;
+    if ((word & SETU_KEY_SHIFT) != 0) { m = m | CYL_SHIFT; }
+    if ((word & SETU_KEY_ALT) != 0)   { m = m | CYL_ALT; }
+    if ((word & SETU_KEY_CTRL) != 0)  { m = m | CYL_CTRL; }
+    if ((word & SETU_KEY_SUPER) != 0) { m = m | CYL_SUPER; }
+    return m;
+}
+
+# The milliseconds until setu's client has something to do that no message brings, or -1: to send a title or a cursor
+# that found no room before, or to give AGNOS a buffer back that a new size replaced. There are 16 for all programs
+# together, and a window that sleeps would keep two of them.
+fn cyl__setu_due(win): i64 {
+    var c = load64(win + _CW_CLIENT);
+    if (c == 0 || load64(win + _CW_GONE) == 1) { return 0 - 1; }
+    var due = setu_client_due(c);
+    # Before there is a window nothing is late: a title goes out with it.
+    if (setu_client_sid(c) != 0 && load64(c + SETU_C_OWED) != 0) {
+        if (due < 0 || due > CYL_AGAIN_MS) { due = CYL_AGAIN_MS; }
+    }
+    return due;
 }
 
 # A coordinate that a window can have.
@@ -126,19 +164,24 @@ fn cyl__setu_take(win, kind, a, b): i64 {
     if (kind == SETU_INPUT_KEY) {
         if (a < 4 || a > 0xE7) { return 0; }
         var down = (b & SETU_KEY_DOWN) != 0;
-        if (down) {
-            # The focus is told by its coming; a key says it as well.
-            if (load64(win + _CW_FOCUS) != 1) { cyl__focus(win, 1); }
-            # A key that comes while Ctrl is held says so. One that does not say it tells that Ctrl is up, also when
-            # the release of Ctrl was lost.
-            if (cyl__mod_of(a) == 0) {
-                var held = load64(win + _CW_HELD) & 0xEE;
-                if ((b & SETU_KEY_CTRL) != 0) { held = held | 1; }
-                store64(win + _CW_HELD, held);
-                cyl__mods_from_held(win);
-            }
+        # The focus is told by its coming; a key says it as well.
+        if (down && load64(win + _CW_FOCUS) != 1) { cyl__focus(win, 1); }
+        var mods = 0 - 1;
+        if (cyl__setu_chords(win) == 1) {
+            # What is held comes with every key, and counts more than what was seen here: a window that got the
+            # keyboard while Shift was held never saw it go down, and AGNOS can lose its release. A key that goes up
+            # when the keyboard is gone has no say: nobody would tell this window that Shift went up too.
+            mods = 0;
+            if (load64(win + _CW_FOCUS) == 1) { mods = cyl__setu_mods(b); }
+        } elif (down && cyl__mod_of(a) == 0) {
+            # Here only Ctrl comes with a key, and with its press alone. One that does not say it tells that Ctrl is up,
+            # also when the release of Ctrl was lost.
+            var held = load64(win + _CW_HELD) & 0xEE;
+            if ((b & SETU_KEY_CTRL) != 0) { held = held | 1; }
+            store64(win + _CW_HELD, held);
+            cyl__mods_from_held(win);
         }
-        return cyl__key(win, cyl_keycode(a), a, down);
+        return cyl__key(win, cyl_keycode(a), a, down, mods);
     }
     if (kind == SETU_INPUT_PTR_MOVE) {
         # There is no message for the pointer's coming.
@@ -202,9 +245,9 @@ fn cyl__setu_resize(win, w, h): i64 {
     var k = cyl__shrink(w, h, _CYL_SETU_MOST);
     var bytes = 4 * (w * k / 65536) * (h * k / 65536);
     if (bytes > _CYL_SETU_SURE) {
-        # Whether there is one is only known by making it.
-        var id = setu_buf_create(bytes);
-        if (id > 0) { setu_buf_close(id); } else { k = cyl__shrink(w, h, _CYL_SETU_SURE); }
+        # Whether there is one is only known by making it. setu is asked and not the system: it still keeps the last
+        # one or two that a new size replaced, and would give them up for this one.
+        if (setu_client_has_room(load64(win + _CW_CLIENT), bytes) == 0) { k = cyl__shrink(w, h, _CYL_SETU_SURE); }
     }
     w = w * k / 65536;
     h = h * k / 65536;

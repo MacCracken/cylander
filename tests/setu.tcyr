@@ -4,6 +4,7 @@
 # made of setu's own functions: that library has tests of its own, and what is checked here is what cylander makes of
 # it.
 include "lib/assert.cyr"
+include "lib/fmt.cyr"
 include "src/lib.cyr"
 
 enum Saw {
@@ -15,9 +16,19 @@ enum Saw {
     D_FLAGS = 40;
     D_BYE = 48;
     D_DEAF = 56;
+    D_CLOSED = 64;                # the surface that the program said it closes
+    D_ATTACHES = 72;
+    D_TITLES = 80;                # titles that came whole, the last one and how long it is
+    D_TITLE_N = 88;
+    D_TITLE_AT = 96;              # how many frames were ahead of it
+    D_TITLE_RECORDS = 104;
+    D_CURSORS = 112;              # and how often there was a cursor, and which
+    D_CURSOR = 120;
+    D_TITLE = 128;
 }
 var S = 0;
 var OLD = 0;                      # 1: a desktop that knows of no theme
+var CAN = 0;                      # what the desktop says it can do; 0: one that does not know the question
 var T_PIPE = 0;
 var T_PID = 0;
 var T_WIN = 0;
@@ -30,6 +41,8 @@ fn serve(listener, pipe) {
     var w = 0;
     var h = 0;
     var px = alloc(4 * 1024 * 1024);
+    var title[SETU_T_SZ];
+    memset(&title, 0, SETU_T_SZ);
     loop {
         # No longer than this is what the test says kept waiting
         var there = 0;
@@ -46,12 +59,36 @@ fn serve(listener, pipe) {
             if (kind == SETU_CREATE_SURFACE) {
                 store64(S + D_FLAGS, setu_msg_arg(m, 2));
                 # As aethersafha does: ahead of the answer, and only when it was asked for
+                if ((setu_msg_arg(m, 2) & SETU_SURF_CAPS) != 0 && CAN != 0) {
+                    setu_send(fd, setu_caps_into(setu_msg_new(), 9, CAN));
+                }
                 if ((setu_msg_arg(m, 2) & SETU_SURF_THEME) != 0 && OLD == 0) {
                     setu_send(fd, setu_theme_into(setu_msg_new(), 9, "shanta-light"));
                 }
                 setu_send(fd, setu_surface_created(9));
             }
-            if (kind == SETU_ATTACH) { w = setu_msg_arg(m, 1); h = setu_msg_arg(m, 2); buf = setu_msg_arg(m, 5); }
+            if (kind == SETU_ATTACH) {
+                w = setu_msg_arg(m, 1);
+                h = setu_msg_arg(m, 2);
+                buf = setu_msg_arg(m, 5);
+                store64(S + D_ATTACHES, load64(S + D_ATTACHES) + 1);
+            }
+            if (kind == SETU_CLOSE) { store64(S + D_CLOSED, setu_msg_arg(m, 0)); }
+            if (kind == SETU_CURSOR) {
+                store64(S + D_CURSOR, setu_msg_arg(m, 1));
+                store64(S + D_CURSORS, load64(S + D_CURSORS) + 1);
+            }
+            if (kind == SETU_TITLE) {
+                store64(S + D_TITLE_RECORDS, load64(S + D_TITLE_RECORDS) + 1);
+                var n = setu_title_take(&title, m);
+                if (n >= 0) {
+                    memcpy(S + D_TITLE, &title + SETU_T_TEXT, n);
+                    store8(S + D_TITLE + n, 0);
+                    store64(S + D_TITLE_N, n);
+                    store64(S + D_TITLE_AT, load64(S + D_ATTACHES));
+                    store64(S + D_TITLES, load64(S + D_TITLES) + 1);
+                }
+            }
             if (kind == SETU_COMMIT) {
                 setu_buf_read(buf, px, 4 * w * h);
                 store64(S + D_W, w);
@@ -122,7 +159,7 @@ fn t_frames() {
     assert(start(300, 200, 120, 80, 0) != 0, "a window");
     assert_eq(cyl_on(T_WIN), CYL_SETU, "on setu");
     assert_eq(cyl_has(T_WIN, CYL_HAS_CTRL), 0, "which keeps the keys with Ctrl");
-    assert_eq(cyl_has(T_WIN, CYL_STAYS), 1, "and the window, when the program is gone");
+    assert_eq(cyl_has(T_WIN, CYL_STAYS), 0, "and closes the window of a program that is done");
     assert_eq(show(0x123456), 0, "a frame");
     assert(seen(D_COMMITS, 1), "arrives");
     assert_eq(load64(S + D_W), 300, "in its width");
@@ -156,12 +193,295 @@ fn t_frames() {
     assert_eq(cyl_width(T_WIN) * 9 / cyl_height(T_WIN), 16, "in the shape that was asked for");
     cyl__setu_resize(T_WIN, 3840, 2160);
     assert_eq(cyl_width(T_WIN), 3840, "4K is within it");
-    cyl_set_title(T_WIN, "x");
-    cyl_set_cursor(T_WIN, CYL_CURSOR_TEXT);
     says(setu_close(9));
     assert_eq(next(&ev), CYL_EV_CLOSE, "a close");
+    assert_eq(load64(S + D_CLOSED), 0, "which is the program's to answer");
     stop();
-    assert_eq(load64(S + D_BYE), 1, "and the end");
+    assert_eq(load64(S + D_CLOSED), 9, "it says that it is done");
+    assert_eq(load64(S + D_BYE), 1, "and that is the end");
+    return 0;
+}
+
+# The next key, and what was held with it: value * 16 + mods, or -1 when it was not a key.
+fn key(ev) {
+    if (next(ev) != CYL_EV_KEY) { return 0 - 1; }
+    return cyl_event_value(ev) * 16 + cyl_event_mods(ev);
+}
+
+# What the program says of its window: a title behind the desktop's name for it, and the cursor.
+fn t_title() {
+    var ev[72];
+    CAN = SETU_CAP_TITLE | SETU_CAP_CURSOR;
+    start(300, 200, 0, 0, 0);
+    assert_eq(cyl_has(T_WIN, CYL_HAS_TITLE), 0, "before there is a window nobody knows whether titles are shown");
+    show(1);
+    seen(D_COMMITS, 1);
+    assert_eq(cyl_has(T_WIN, CYL_HAS_TITLE), 1, "with the first frame the desktop has said that they are");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_CURSOR), 1, "and cursors");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_LEAVE), 0, "of the pointer's leaving it does not know");
+    assert_eq(load64(S + D_TITLE_RECORDS), 0, "the title of cyl_open is the program's name, and not sent");
+    assert_eq(load64(S + D_CURSORS), 0, "nor is a cursor that nobody chose");
+    cyl_set_title(T_WIN, "Example Domain");
+    assert(seen(D_TITLES, 1), "another title is");
+    assert_streq(S + D_TITLE, "Example Domain", "as it is");
+    cyl_set_title(T_WIN, "Example Domain");
+    cyl_set_cursor(T_WIN, CYL_CURSOR_ARROW);
+    cyl_set_cursor(T_WIN, CYL_CURSOR_HAND);
+    assert(seen(D_CURSORS, 1), "a cursor too");
+    assert_eq(load64(S + D_CURSOR), SETU_CURSOR_HAND, "the hand");
+    assert_eq(load64(S + D_TITLE_RECORDS), 1, "and no title that the desktop has");
+    cyl_set_cursor(T_WIN, CYL_CURSOR_HAND);
+    cyl_set_cursor(T_WIN, CYL_CURSOR_TEXT);
+    assert(seen(D_CURSORS, 2), "another cursor");
+    assert_eq(load64(S + D_CURSOR), SETU_CURSOR_TEXT, "for text");
+    cyl_set_cursor(T_WIN, CYL_CURSOR_NONE);
+    assert(seen(D_CURSORS, 3), "and none");
+    assert_eq(load64(S + D_CURSOR), SETU_CURSOR_NONE, "is one as well");
+    # 130 bytes: 126 letters, and two characters of two bytes, of which the second does not fit
+    var long[136];
+    memset(&long, 0, 136);
+    memset(&long, 'a', 126);
+    memcpy(&long + 126, "\xc3\xa4\xc3\xb6", 4);
+    cyl_set_title(T_WIN, &long);
+    assert(seen(D_TITLES, 2), "a long title");
+    assert_eq(load64(S + D_TITLE_N), 128, "has 128 bytes at most");
+    store8(&long + 128, 0);
+    assert_streq(S + D_TITLE, &long, "and ends with a whole character");
+    cyl_set_title(T_WIN, "");
+    assert(seen(D_TITLES, 3), "a title can be taken away");
+    assert_eq(load64(S + D_TITLE_N), 0, "again");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "nothing is owed");
+    stop();
+
+    start(300, 200, 0, 0, 0);
+    cyl_set_title(T_WIN, "Before");
+    cyl_set_cursor(T_WIN, CYL_CURSOR_NONE);
+    assert_eq(cyl_due(T_WIN), 0 - 1, "a title for a window that is not there yet is not late");
+    show(1);
+    assert(seen(D_TITLES, 1), "it comes with the window");
+    assert_streq(S + D_TITLE, "Before", "whole");
+    assert_eq(load64(S + D_TITLE_AT), 0, "ahead of the first frame");
+    assert_eq(load64(S + D_CURSOR), SETU_CURSOR_NONE, "as does the cursor");
+    # AGNOS may have lost it, and the keyboard's coming is when setu says it again.
+    says(setu_input_focus(9, 1));
+    assert_eq(next(&ev), CYL_EV_FOCUS, "the keyboard comes");
+    cyl_next(T_WIN, &ev);
+    assert(seen(D_TITLES, 2), "and the title is told once more");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "with nothing left to do");
+    stop();
+
+    # One that shows the one and not the other
+    CAN = SETU_CAP_CURSOR;
+    start(300, 200, 0, 0, CYL_THEME);
+    assert_eq(cyl_has(T_WIN, CYL_HAS_CURSOR), 1, "a desktop with cursors");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_TITLE), 0, "and no titles");
+    assert_streq(cyl_theme(T_WIN), "shanta-light", "says so beside its theme");
+    cyl_set_title(T_WIN, "x");
+    cyl_set_cursor(T_WIN, CYL_CURSOR_TEXT);
+    assert(seen(D_CURSORS, 1), "it is sent the cursor");
+    assert_eq(load64(S + D_TITLE_RECORDS), 0, "and not the title");
+    CAN = 0;
+    stop();
+    return 0;
+}
+
+# aethersafha up to 0.19.9 does not know the question, and every message that it does not know costs it a frame.
+fn t_older() {
+    start(300, 200, 0, 0, CYL_CHORDS);
+    assert_eq(cyl_has(T_WIN, CYL_HAS_CTRL), 0, "an older desktop keeps the keys with Ctrl, whoever asks");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_TITLE), 0, "shows no title");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_CURSOR), 0, "and no cursor");
+    cyl_set_title(T_WIN, "before");
+    cyl_set_cursor(T_WIN, CYL_CURSOR_HAND);
+    show(1);
+    cyl_set_title(T_WIN, "after");
+    cyl_set_cursor(T_WIN, CYL_CURSOR_TEXT);
+    show(2);
+    assert(seen(D_COMMITS, 2), "the frames come");
+    assert_eq(load64(S + D_TITLE_RECORDS), 0, "and no title");
+    assert_eq(load64(S + D_CURSORS), 0, "and no cursor, which it could not read");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "and nobody waits for them");
+    # There only the press of a key has a word for Ctrl.
+    var ev[72];
+    says(setu_input_key(9, 0xE0, SETU_KEY_DOWN));
+    says(setu_input_key(9, 4, SETU_KEY_DOWN | SETU_KEY_CTRL));
+    says(setu_input_key(9, 4, 0));
+    next(&ev);
+    next(&ev);
+    assert_eq(key(&ev), 16 + CYL_CTRL, "a press says that Ctrl is held");
+    assert_eq(key(&ev), CYL_CTRL, "and a release that does not say it ends nothing");
+    stop();
+    return 0;
+}
+
+# A program with a use for Ctrl. The desktop then says with every key what is held.
+fn t_chords() {
+    var ev[72];
+    var down = SETU_KEY_DOWN;
+    var shift = SETU_KEY_SHIFT;
+    CAN = SETU_CAP_CHORDS;
+    start(300, 200, 0, 0, CYL_CHORDS);
+    assert_eq(load64(S + D_FLAGS) & SETU_SURF_CHORDS, SETU_SURF_CHORDS, "the keys with Ctrl are asked for");
+    assert((load64(S + D_FLAGS) & SETU_SURF_FULL_KEYS) != 0, "and the releases");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_CTRL), 1, "and they will come, which is known before the first frame");
+    assert_eq(load64(S + D_COMMITS), 0, "of which there was none");
+    show(1);
+    # Right Shift was held when the keyboard came, and nobody said so. Then a letter, right Shift goes up, and a click.
+    says(setu_input_focus(9, 1));
+    assert_eq(next(&ev), CYL_EV_FOCUS, "the keyboard");
+    says(setu_input_key(9, 4, down | shift));
+    assert_eq(key(&ev), 16 + CYL_SHIFT, "a letter says that Shift is held, which went down before");
+    says(setu_input_key(9, 4, shift));
+    assert_eq(key(&ev), CYL_SHIFT, "and its release");
+    says(setu_input_key(9, 0xE5, 0));
+    assert_eq(key(&ev), 0, "that Shift goes up, the right one");
+    says(setu_input_ptr_btn(9, 1, 1));
+    assert_eq(next(&ev), CYL_EV_BUTTON, "a click");
+    assert_eq(cyl_event_mods(&ev), 0, "has no Shift left");
+    # Both are held, and only one of them went down here.
+    says(setu_input_key(9, 0xE1, down | shift));
+    assert_eq(key(&ev), 16 + CYL_SHIFT, "left Shift goes down beside a right one");
+    says(setu_input_key(9, 0xE1, shift));
+    assert_eq(key(&ev), CYL_SHIFT, "and up again, and Shift is held still");
+    says(setu_input_ptr_btn(9, 1, 0));
+    next(&ev);
+    assert_eq(cyl_event_mods(&ev), CYL_SHIFT, "also for a click");
+    # The release of it got lost.
+    says(setu_input_key(9, 5, down));
+    assert_eq(key(&ev), 16, "a key that does not say Shift tells that it is up");
+    says(setu_input_key(9, 5, 0));
+    assert_eq(key(&ev), 0, "so it is");
+    # Each of them by itself, and all at once
+    says(setu_input_key(9, 6, down | SETU_KEY_CTRL));
+    assert_eq(key(&ev), 16 + CYL_CTRL, "Ctrl");
+    says(setu_input_key(9, 6, SETU_KEY_ALT));
+    assert_eq(key(&ev), CYL_ALT, "Alt");
+    says(setu_input_key(9, 6, down | SETU_KEY_SUPER));
+    assert_eq(key(&ev), 16 + CYL_SUPER, "Super");
+    says(setu_input_key(9, 6, SETU_KEY_CTRL | shift | SETU_KEY_ALT | SETU_KEY_SUPER));
+    assert_eq(key(&ev), CYL_CTRL | CYL_SHIFT | CYL_ALT | CYL_SUPER, "all four");
+    assert_eq(cyl_mods(T_WIN), CYL_CTRL | CYL_SHIFT | CYL_ALT | CYL_SUPER, "which can be asked");
+    # A release that comes when the keyboard has gone
+    says(setu_input_key(9, 7, down | shift));
+    next(&ev);
+    says(setu_input_focus(9, 0));
+    assert_eq(next(&ev), CYL_EV_FOCUS, "the keyboard goes");
+    assert_eq(cyl_event_mods(&ev), 0, "and with it what was held");
+    says(setu_input_key(9, 7, shift));
+    assert_eq(key(&ev), 0, "a release behind it does not bring it back");
+    says(setu_input_ptr_scroll(9, 1));
+    assert_eq(next(&ev), CYL_EV_WHEEL, "the wheel over a window without the keyboard");
+    assert_eq(cyl_event_mods(&ev), 0, "turns alone");
+    # The repeat has what the key had.
+    says(setu_input_key(9, 8, down | SETU_KEY_CTRL));
+    assert_eq(next(&ev), CYL_EV_FOCUS, "a key brings the keyboard");
+    assert_eq(key(&ev), 16 + CYL_CTRL, "with its Ctrl, also then");
+    assert_eq(key(&ev), 32 + CYL_CTRL, "and is repeated with it");
+    # A full channel: what is held in truth is not known.
+    _CYL_RING = 64;
+    var i = 0;
+    while (i < 64) { says(setu_input_ptr_move(9, i, 6)); sleep_ms(5); i = i + 1; }
+    sleep_ms(50);
+    var r = next(&ev);
+    while (r == CYL_EV_KEY && cyl_event_value(&ev) == 2) { r = next(&ev); }
+    while (r == CYL_EV_POINTER || r == CYL_EV_MOTION) { r = next(&ev); }
+    assert_eq(r, CYL_EV_KEY, "after a full channel the key");
+    assert_eq(cyl_event_value(&ev), 0, "is let go");
+    assert_eq(cyl_mods(T_WIN), 0, "and a Ctrl that only came with it is not held for good");
+    _CYL_RING = 0;
+    stop();
+
+    # Asked for of a desktop that has other things, and one that asks for nothing
+    CAN = SETU_CAP_TITLE | SETU_CAP_CURSOR;
+    start(300, 200, 0, 0, CYL_CHORDS);
+    assert_eq(cyl_has(T_WIN, CYL_HAS_CTRL), 0, "a desktop that does not say that the keys come");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_TITLE), 1, "may have a title");
+    show(1);
+    says(setu_input_key(9, 0xE1, down));
+    says(setu_input_key(9, 4, down));
+    next(&ev);
+    next(&ev);
+    assert_eq(key(&ev), 16 + CYL_SHIFT, "and then Shift is known by its own key");
+    stop();
+    CAN = SETU_CAP_CHORDS | SETU_CAP_TITLE | SETU_CAP_CURSOR;
+    start(300, 200, 0, 0, 0);
+    show(1);
+    seen(D_COMMITS, 1);
+    assert_eq(load64(S + D_FLAGS) & SETU_SURF_CHORDS, 0, "a program without a use for Ctrl does not ask");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_CTRL), 0, "and gets none, whatever the desktop can do");
+    CAN = 0;
+    stop();
+    return 0;
+}
+
+# A title that finds the socket full goes out later, though nothing ever comes that would wake the program.
+fn t_owed_title() {
+    var ev[72];
+    var name[16];
+    CAN = SETU_CAP_TITLE;
+    start(20, 20, 0, 0, 0);
+    show(1);
+    seen(D_COMMITS, 1);
+    assert_eq(cyl_due(T_WIN), 0 - 1, "a window that sleeps");
+    store64(S + D_DEAF, 1);
+    sleep_ms(40);
+    var i = 0;
+    while (cyl_due(T_WIN) < 0 && i < 100000) {
+        memset(&name, 0, 16);
+        fmt_int_buf(i, &name);
+        cyl_set_title(T_WIN, &name);
+        i = i + 1;
+    }
+    assert(cyl_due(T_WIN) >= 0, "a title that the desktop has no room for is due again");
+    assert(cyl_due(T_WIN) <= CYL_AGAIN_MS, "soon");
+    store64(S + D_DEAF, 0);
+    var until = clock_now_ms() + 5000;
+    while (cyl_due(T_WIN) >= 0 && clock_now_ms() < until) { cyl_wait(T_WIN, 0 - 1); cyl_next(T_WIN, &ev); }
+    assert_eq(cyl_due(T_WIN), 0 - 1, "and goes out when it reads again");
+    i = 0;
+    while (streq(S + D_TITLE, &name) == 0 && i < 1000) { sleep_ms(1); i = i + 1; }
+    assert_streq(S + D_TITLE, &name, "the last one that was set");
+    CAN = 0;
+    stop();
+    return 0;
+}
+
+# On AGNOS a buffer that a new size replaced is kept a while, one of 16 that all programs share, and a window that goes
+# to sleep has to give it back. setu has that rule on Linux too, for its own tests and this one.
+fn t_replaced_buffer() {
+    var ev[72];
+    SETU_OLD_BY_TIME = 1;
+    start(20, 20, 0, 0, 0);
+    show(1);
+    assert_eq(cyl_due(T_WIN), 0 - 1, "a window with one size sleeps");
+    says(setu_configure(9, 30, 30, 0));
+    assert_eq(next(&ev), CYL_EV_RESIZE, "a new one");
+    cyl_resize(T_WIN);
+    show(2);
+    assert(cyl_due(T_WIN) >= 0, "the buffer before is due to go");
+    assert(cyl_due(T_WIN) <= SETU_OLD_KEEP_MS, "by itself");
+    var at = clock_now_ms();
+    while (cyl_due(T_WIN) >= 0 && clock_now_ms() - at < 5000) { cyl_wait(T_WIN, 0 - 1); cyl_next(T_WIN, &ev); }
+    assert_eq(cyl_due(T_WIN), 0 - 1, "and has gone, with nothing said by anybody");
+    assert_lt(clock_now_ms() - at, 2000, "soon");
+    # What is due first counts, and a key that is held is due more often.
+    says(setu_input_key(9, 4, 1));
+    next(&ev);
+    assert_eq(next(&ev), CYL_EV_KEY, "a key is held");
+    store64(T_WIN + _CW_REP_AT, clock_now_ms());
+    says(setu_configure(9, 40, 40, 0));
+    while (next(&ev) != CYL_EV_RESIZE) { }
+    cyl_resize(T_WIN);
+    show(3);
+    assert_lt(cyl_due(T_WIN), 100, "its repeat comes before the next buffer goes");
+    says(setu_input_key(9, 4, 0));
+    while (next(&ev) == CYL_EV_KEY && cyl_event_value(&ev) != 0) { }
+    assert(cyl_due(T_WIN) >= 0, "which waits all the same");
+    sys_kill(T_PID, 9);
+    while (next(&ev) >= 0 && cyl_gone(T_WIN) == 0) { }
+    assert_eq(cyl_due(T_WIN), 0 - 1, "and for a desktop that is gone nothing does");
+    SETU_OLD_BY_TIME = 0;
+    stop();
     return 0;
 }
 
@@ -272,23 +592,35 @@ fn t_input() {
     return 0;
 }
 
-# As on AGNOS without a graphics card: there are small buffers and no large ones.
-fn t_no_large_buffer() {
-    var next = setu_buf_create(16);
-    assert(next > 0, "the number of the next buffer");
-    var name = alloc(64);
+# Nothing comes of the next `times` tries to make a buffer, until buffers_again: the names that they take are in use.
+var NONE_AT = 0;
+var NONE_N = 0;
+fn no_buffers(times) {
+    var name[48];
+    NONE_AT = setu_buf_create(16);
+    assert(NONE_AT > 0, "the number of the next buffer");
+    setu_buf_close(NONE_AT);
+    NONE_N = times * SETU_BUF_CREATE_TRIES;
     var i = 1;
-    while (i <= SETU_BUF_CREATE_TRIES) {
-        setu_buf_path(next + i, name);
-        sys_close(sys_open(name, O_WRONLY | O_CREAT | O_TRUNC, 0x180));
+    while (i <= NONE_N) {
+        setu_buf_path(NONE_AT + i, &name);
+        sys_close(sys_open(&name, O_WRONLY | O_CREAT | O_TRUNC, 0x180));
         i = i + 1;
     }
+    return 0;
+}
+fn buffers_again() {
+    while (NONE_N > 0) { setu_buf_close(NONE_AT + NONE_N); NONE_N = NONE_N - 1; }
+    return 0;
+}
+
+# As on AGNOS without a graphics card: there are small buffers and no large ones.
+fn t_no_large_buffer() {
+    no_buffers(1);
     start(1000, 600, 0, 0, 0);
     var w = cyl_width(T_WIN);
     var h = cyl_height(T_WIN);
-    i = 1;
-    while (i <= SETU_BUF_CREATE_TRIES) { setu_buf_close(next + i); i = i + 1; }
-    setu_buf_close(next);
+    buffers_again();
     assert(4 * w * h <= 2097152, "a window that is too large for a buffer opens smaller");
     assert(4 * w * h > 2080000, "by no more than it has to");
     assert_eq(w * 6 / h, 10, "and in its shape");
@@ -297,6 +629,52 @@ fn t_no_large_buffer() {
     assert_eq(load64(S + D_W), w, "at that size");
     stop();
     return 0;
+}
+
+# The 16 buffers of AGNOS are all in use, and two of them are only kept by this window, which has just had two other
+# sizes. They go, and the window gets its next size in full. A size that there is no buffer for on this machine is
+# another matter: it is not had by giving them up, and the desktop may still be drawing them.
+fn t_kept_buffers_give_way() {
+    SETU_OLD_BY_TIME = 1;
+    SETU_OLD_KEEP_MS = 600000;    # however slow this machine is, none goes by the clock
+    start(20, 20, 0, 0, 0);
+    show(1);
+    asked_for(30, 30);
+    show(2);
+    asked_for(40, 40);
+    show(3);
+    assert_eq(kept(), 2, "two are kept");
+    no_buffers(1);
+    asked_for(1000, 600);
+    buffers_again();
+    assert(4 * cyl_width(T_WIN) * cyl_height(T_WIN) <= 2097152, "no such buffer on this machine: a smaller frame");
+    assert_eq(kept(), 2, "and the two are kept as they were");
+    no_buffers(2);
+    asked_for(1000, 700);
+    buffers_again();
+    assert_eq(cyl_width(T_WIN), 1000, "no buffer left: the size is had all the same");
+    assert_eq(cyl_height(T_WIN), 700, "in full");
+    assert_eq(kept(), 0, "because the two went");
+    assert_eq(show(0x55), 0, "it is shown");
+    assert(seen(D_COMMITS, 4), "and comes");
+    assert_eq(load64(S + D_W), 1000, "as wide");
+    assert_eq(load64(S + D_H), 700, "and as high");
+    no_buffers(3);
+    asked_for(1000, 800);
+    buffers_again();
+    assert(4 * cyl_width(T_WIN) * cyl_height(T_WIN) <= 2097152, "and when that does not help, a smaller frame");
+    assert_eq(show(0x66), 0, "which is shown");
+    SETU_OLD_KEEP_MS = 250;
+    SETU_OLD_BY_TIME = 0;
+    stop();
+    return 0;
+}
+fn kept() { return load64(load64(T_WIN + _CW_CLIENT) + SETU_C_OLDN); }
+fn asked_for(w, h) {
+    var ev[72];
+    says(setu_configure(9, w, h, 0));
+    assert_eq(next(&ev), CYL_EV_RESIZE, "another size is asked for");
+    return cyl_resize(T_WIN);
 }
 
 # A channel of AGNOS drops its oldest message when it is full, and that may be a release.
@@ -448,13 +826,14 @@ fn t_premultiplied() {
     start(20, 20, 0, 0, CYL_PREMULTIPLIED);
     show(0xFF112233);
     assert(seen(D_COMMITS, 1), "a frame with alpha");
-    assert_eq(load64(S + D_FLAGS), SETU_SURF_FULL_KEYS | SETU_SURF_PREMULTIPLIED, "is said to have it");
+    var asked = SETU_SURF_FULL_KEYS | SETU_SURF_CAPS;
+    assert_eq(load64(S + D_FLAGS), asked | SETU_SURF_PREMULTIPLIED, "is said to have it");
     assert_eq(load64(S + D_PIXEL), 0xFF112233, "and has");
     stop();
     start(20, 20, 0, 0, 0);
     show(0x112233);
     seen(D_COMMITS, 1);
-    assert_eq(load64(S + D_FLAGS), SETU_SURF_FULL_KEYS, "nothing is said for a program that does not ask");
+    assert_eq(load64(S + D_FLAGS), asked, "nothing is said for a program that does not ask");
     stop();
     return 0;
 }
@@ -513,9 +892,13 @@ fn main() {
     S = cyr_mmap(0, 4096, 3, 0x21, 0 - 1, 0);
     t_none();
     t_frames();
+    t_title();
+    t_older();
+    t_chords();
     t_theme();
     t_input();
     t_no_large_buffer();
+    t_kept_buffers_give_way();
     t_lost_release();
     t_premultiplied();
     t_another();
@@ -523,6 +906,8 @@ fn main() {
     t_forget();
     t_pressed_twice();
     t_owed_frame();
+    t_owed_title();
+    t_replaced_buffer();
     if (assert_summary() != 0) { return 1; }
     return 0;
 }

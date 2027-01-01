@@ -21,5 +21,6 @@
 
 ## To ask of setu
 
-- The other keys while Ctrl is held, a title, a least size, the pointer leaving, cursors, a wheel in parts of a detent.
+- A least size, the pointer leaving, a wheel in parts of a detent. What is held when the keyboard comes: it is known from the first
+  key on, so a click before that has no Shift.
 - To compile for Windows, even if all it does there is fail. Programs that have checks there must leave it out by a feature.

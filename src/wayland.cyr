@@ -274,7 +274,7 @@ fn cyl__wayland_keyboard(win, op, a, n): i64 {
         if (state > 1) { return 0; }  # a repeat of the desktop's: we make our own
         # Of what is pressed, not of what is let go: a copy says which of the user's acts it comes from.
         if (state == 1) { store64(win + _CW_SERIAL, load32(a)); }
-        return cyl__key(win, load32(a + 8), cyl_usage(load32(a + 8)), state);
+        return cyl__key(win, load32(a + 8), cyl_usage(load32(a + 8)), state, 0 - 1);
     }
     if (op == 4 && n >= 16) {  # modifiers: serial, depressed, latched, locked
         # The bits of every layout in use: Shift 1, Control 4, Mod1 8, which is Alt, and Mod4 64, which is Super.

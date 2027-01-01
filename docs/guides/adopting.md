@@ -18,7 +18,8 @@ moved over with 0.2.1, and what they came upon is below. cyrius-doom has not.
 | `win_present_owed` | nothing to do: `cyl_next` offers the frame again when it is due |
 | `gwl_win_repeat_tick`, `gwl_win_repeat_due_in` | nothing to do: repeats come from `cyl_next`; `CYL_NO_REPEAT` for a program that makes its own |
 | `gwl_win_keys_forget` | `cyl_forget` |
-| `gwl_win_keeps_ctrl`, `gwl_win_outlives` | `cyl_has(win, CYL_HAS_CTRL) == 0`, `cyl_has(win, CYL_STAYS)` |
+| `gwl_win_keeps_ctrl` | `cyl_has(win, CYL_HAS_CTRL) == 0` |
+| `gwl_win_outlives` | nothing to do: no desktop keeps the window of a program that ended well, and `CYL_STAYS` is 0 |
 | `gwl_win_size_last` | `cyl_resize` before the last frame |
 | a surface that asks for an alpha of its own | `CYL_PREMULTIPLIED`, on aethersafha only |
 
@@ -37,7 +38,18 @@ moved over with 0.2.1, and what they came upon is below. cyrius-doom has not.
   scrolls by pixels, puka by detents.
 - **Keys** are `cyl_event_code` as they were. A release comes as well, with 0 for its value. The modifiers come with every
   event, so Shift and Ctrl need no latch.
-- **aethersafha sends no key while Ctrl is held**, but for C, X, V and A with `CYL_CLIPBOARD`. A terminal gets no Ctrl+D there.
+- **aethersafha sends keys with Ctrl only to a program that asks.** `CYL_CHORDS` asks for all of them, `CYL_CLIPBOARD` for C, X, V
+  and A. Ctrl with Tab, Q and F2 to F10 is the desktop's and never comes. `cyl_has(win, CYL_HAS_CTRL)` is right as soon as
+  `cyl_open` has returned, and 0 on aethersafha up to 0.19.9: a program that shows its keys can then show others.
+- **The window is made by `cyl_open` with `CYL_CHORDS`**, as with `CYL_THEME`, and not by the first frame. aethersafha waits 10
+  seconds for that frame, so open it when there is something to draw.
+- **The title on aethersafha** stands behind the desktop's own name for the program: "voyager: Example Domain". So say the page or the
+  file with `cyl_set_title` and leave the program's name out, which Wayland needs in it: `cyl_on` tells which it is. The title
+  of `cyl_open` is not shown there, because most programs give their own name.
+- **No last frame for a program that ends.** aethersafha up to 0.19.8 left the window there with a mark until somebody closed it, and
+  thoth said goodbye in it. After that the window goes with a program that ends well.
+- **Honour `cyl_due` in a loop of your own**: a title that found no room goes out then, and AGNOS gets a buffer back. `cyl_next`
+  does either.
 - **`mmap` in the `stdlib` list** of the manifest: setu needs it on Linux, and the build only warns.
 - **Several descriptors**, as puka has with its terminal: wait for `cyl_fd` and the others for `cyl_due` milliseconds, then
   call `cyl_next`. It never waits.

@@ -49,7 +49,8 @@ fn cyl_desktop(): i64 {
 }
 
 # @public — a window of w by h, or 0; cyl_error says why. `desktop` is CYL_ANY, or the one it has to be. `app_id` is
-# the name the desktop knows the program by, that of its .desktop file. The window is not to get smaller than min_w by
+# the name the desktop knows the program by, that of its .desktop file. ⚠ aethersafha shows neither: it has a name of
+# its own for the program, and cyl_set_title puts more behind that. The window is not to get smaller than min_w by
 # min_h, 0 for no such size; a desktop may do so all the same, and then the program is not told. `flags` are of
 # CylFlag.
 # ⚠ The desktop may give another size at once, and AGNOS without memory of a graphics card has room for 2 MB of pixels
@@ -153,8 +154,8 @@ fn cyl_next(win, ev): i64 {
     return cyl__pop(win, ev);
 }
 
-# @public — the milliseconds until something is due that no message brings, a repeat or a frame to be offered again:
-# 0 at once, -1 for nothing.
+# @public — the milliseconds until something is due that no message brings, such as a repeat or a frame to be offered
+# again: 0 at once, -1 for nothing. cyl_next then does it.
 fn cyl_due(win): i64 {
     var now = clock_now_ms();
     var due = cyl__repeat_in(win, now);
@@ -169,6 +170,8 @@ fn cyl_due(win): i64 {
     if (load64(win + _CW_PIPE) >= 0 || cyl__gives(win) == 1) { clip = _CYL_PIPE_AGAIN_MS; }
     #endif
     if (clip >= 0 && (due < 0 || clip < due)) { due = clip; }
+    var more = cyl__setu_due(win);
+    if (more >= 0 && (due < 0 || more < due)) { due = more; }
     return due;
 }
 
@@ -243,8 +246,12 @@ fn cyl_resize(win): i64 {
 
 # ---- the rest ----
 
-# @public — another title. aethersafha has none of the program's.
+# @public — another title. On Wayland it takes the place of the one from cyl_open. aethersafha puts it behind its own
+# name for the program, as in "voyager: Example Domain": there it is what the program has to say besides its name, 128
+# bytes at most, and "" takes it away. May be called at any time, also before the first frame. aethersafha is sent only
+# a change, and none at all when it shows no titles (CYL_HAS_TITLE).
 fn cyl_set_title(win, title): i64 {
+    if (load64(win + _CW_CLIENT) != 0) { setu_client_set_title(load64(win + _CW_CLIENT), title, strlen(title)); }
     #ifdef CYRIUS_TARGET_LINUX
     if (load64(win + _CW_DESKTOP) == CYL_WAYLAND) {
         return cyl__end(win, cyl__text(win, cyl__begin(win, load64(win + _CW_TOP), 2), title));
@@ -257,6 +264,8 @@ fn cyl_set_title(win, title): i64 {
 fn cyl_set_cursor(win, cursor): i64 {
     if (load64(win + _CW_CURSOR) == cursor) { return 0; }
     store64(win + _CW_CURSOR, cursor);
+    # The numbers are setu's as well.
+    if (load64(win + _CW_CLIENT) != 0) { setu_client_set_cursor(load64(win + _CW_CLIENT), cursor); }
     #ifdef CYRIUS_TARGET_LINUX
     if (load64(win + _CW_DESKTOP) == CYL_WAYLAND) { return cyl__wayland_cursor(win); }
     #endif
@@ -273,15 +282,19 @@ fn cyl_theme(win): i64 {
 
 # @public — whether the desktop does something that not all of them do, one of CylHas: 1 or 0.
 fn cyl_has(win, what): i64 {
-    var wayland = load64(win + _CW_DESKTOP) == CYL_WAYLAND;
-    if (what == CYL_STAYS) { return wayland == 0; }
+    if (what == CYL_STAYS) { return 0; }
     if (what == CYL_HAS_CLIPBOARD) {
         if (load64(win + _CW_CLIP) != 0) { return takhti_there(load64(win + _CW_CLIP)); }
         return load64(win + _CW_DATA) != 0;
     }
     if (what == CYL_HAS_THEME) { return load8(cyl_theme(win)) != 0; }
-    if (what < CYL_HAS_CTRL || what > CYL_STAYS) { return 0; }
-    return wayland;
+    if (load64(win + _CW_DESKTOP) == CYL_WAYLAND) { return what >= CYL_HAS_CTRL && what <= CYL_HAS_LEAVE; }
+    var c = load64(win + _CW_CLIENT);
+    if (c == 0) { return 0; }
+    if (what == CYL_HAS_CTRL)   { return cyl__setu_chords(win); }
+    if (what == CYL_HAS_TITLE)  { return setu_client_can(c, SETU_CAP_TITLE); }
+    if (what == CYL_HAS_CURSOR) { return setu_client_can(c, SETU_CAP_CURSOR); }
+    return 0;
 }
 
 # @public — drop what was typed and clicked and waits, and the repeat of a held key: for a program that was busy, or

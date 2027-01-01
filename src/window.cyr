@@ -35,6 +35,10 @@ enum CylFlag {
     # The program follows the desktop's theme: cyl_theme has its name as soon as the window is there, and CYL_EV_THEME
     # says that it changed. 0.3.0
     CYL_THEME = 16;
+    # The program has a use for every key with Ctrl, as a terminal or an editor has. aethersafha sends them only then,
+    # and never those it keeps for itself: Ctrl with Tab, Q and F2 to F10. CYL_HAS_CTRL says whether they come, as soon
+    # as the window is there; aethersafha up to 0.19.9 has no such thing. On Wayland they come in any case.
+    CYL_CHORDS = 32;
 }
 
 enum CylCursor {
@@ -44,15 +48,19 @@ enum CylCursor {
     CYL_CURSOR_NONE  = 3;
 }
 
-# What cyl_has is asked.
+# What cyl_has is asked. ⚠ aethersafha says what it can do when it makes the window, and until then the first three
+# are 0. It makes it in cyl_open for a program with CYL_THEME or CYL_CHORDS, and with the first frame for any other.
 enum CylHas {
-    CYL_HAS_CTRL   = 1;               # keys come while Ctrl is held: aethersafha keeps every one of them
+    CYL_HAS_CTRL   = 1;               # keys come while Ctrl is held: on aethersafha for a window with CYL_CHORDS only
     CYL_HAS_TITLE  = 2;               # cyl_set_title is seen
     CYL_HAS_CURSOR = 3;               # cyl_set_cursor is seen
     CYL_HAS_LEAVE  = 4;               # it is told when the pointer leaves
     CYL_HAS_CLIPBOARD = 6;            # there is one now. aethersafha says so with the keyboard, so not at once
     CYL_HAS_THEME = 7;                # it says which theme it shows, to a window opened with CYL_THEME
-    CYL_STAYS      = 5;               # the last frame stays when the program has ended, until the user closes it
+    # The last frame stays when the program has ended, until the user closes it. ⛔ 0 on every desktop, so no program
+    # has to say goodbye in it: Wayland takes a window away with its program, and aethersafha closes that of a program
+    # that ended well. Up to 0.19.8 it did leave it there, with a mark, and the answer is 0 for that one as well.
+    CYL_STAYS      = 5;
 }
 
 # The longest side a window may have.
@@ -233,8 +241,9 @@ fn cyl__down(win, usage, down): i64 {
 }
 fn cyl__none_down(win): i64 { return memset(win + _CW_DOWN, 0, 32); }
 
-# A key went down or up: `usage` or `code` may be 0 for one the tables do not have.
-fn cyl__key(win, code, usage, down): i64 {
+# A key went down or up: `usage` or `code` may be 0 for one the tables do not have. `mods` is what the desktop says is
+# held after that, a CylMod mask, or -1 from one that does not say it with a key.
+fn cyl__key(win, code, usage, down, mods): i64 {
     var was = cyl__down(win, usage, down);
     var bit = 0;
     if (cyl__mod_of(usage) != 0) {
@@ -245,6 +254,9 @@ fn cyl__key(win, code, usage, down): i64 {
         # Wayland says itself what is held, in an event of its own, and knows of keys that were pressed elsewhere.
         if (load64(win + _CW_DESKTOP) == CYL_SETU) { cyl__mods_from_held(win); }
     }
+    # After the key was noted and ahead of its event, and for a modifier's own key too: when one of two Shifts goes up
+    # and the other is down since before the window had the keyboard, Shift is still held.
+    if (mods >= 0) { store64(win + _CW_MODS, mods); }
     if (down == 0) {
         if (load64(win + _CW_REP_CODE) == code) { store64(win + _CW_REP_CODE, 0); }
         return cyl__push(win, CYL_EV_KEY, code, 0, usage, 0);

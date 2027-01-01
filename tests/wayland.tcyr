@@ -468,7 +468,7 @@ fn t_nothing_left_open() {
 # A program that was busy for a while gets one repeat and not all that were due.
 fn t_one_repeat() {
     var win = cyl__new(CYL_WAYLAND, 50, 50, 0);
-    cyl__key(win, 30, 4, 1);
+    cyl__key(win, 30, 4, 1, 0 - 1);
     var now = clock_now_ms();
     assert_eq(cyl__repeat(win, now), 0, "none yet");
     assert(cyl__repeat(win, now + 3000) != 0, "one after three seconds");

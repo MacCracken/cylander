@@ -2,6 +2,37 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/), and versions follow [SemVer](https://semver.org/).
 
+## [0.4.0] - 2026-12-31
+
+Keys with Ctrl, a title and a cursor on aethersafha. An aethersafha up to 0.19.9 has none of them and is sent nothing of it. On
+Wayland nothing changes.
+
+### Added
+- `CYL_CHORDS` for `cyl_open`: the program has a use for every key with Ctrl. aethersafha sends them to such a window, all but
+  Ctrl with Tab, Q and F2 to F10, which it keeps for itself. On Wayland they came already
+- With it aethersafha says in every key event which of Ctrl, Shift, Alt and Super are held. A modifier that went down before the
+  window had the keyboard is known from the first key on, and one whose release got lost on AGNOS is not held for good
+- `cyl_set_title` and `cyl_set_cursor` work on aethersafha. The title stands behind the desktop's own name for the program, 128
+  bytes of it at most. Both may be called before the first frame: the window then opens with them
+- `cyl_has` with `CYL_HAS_CTRL`, `CYL_HAS_TITLE` and `CYL_HAS_CURSOR` is what the desktop itself says, on aethersafha too. It is
+  known once the window is made, which `cyl_open` does with `CYL_CHORDS` or `CYL_THEME`, and the first frame without
+
+### Changed
+- ⚠ `CYL_STAYS` is 0 on aethersafha too, whichever version: after 0.19.8 it closes the window of a program that ends well. A
+  program that draws a last frame for a window that stays, as thoth does, need not do so any more
+- ⚠ With `CYL_CHORDS` the window is made by `cyl_open` and not by the first frame, as with `CYL_THEME`
+- `cyl_close` tells aethersafha that the program is done with its window, so that it is not taken for a crash. An aethersafha
+  up to 0.19.8 leaves the window there with its mark, as before
+- On AGNOS the buffer that a new size replaced is kept for a quarter of a second, because the desktop may still be drawing it.
+  `cyl_due` counts that, and a window that sleeps gives it back. It also goes when all 16 buffers of AGNOS are in use and a new size
+  needs one, so that no window is smaller than it was asked to be because of it
+- A title that the desktop has no room for goes out with a later `cyl_next`, and `cyl_due` counts that too
+- ⚠ setu 0.11.0 → 0.13.0, which it needs. A consumer names setu itself, and its tag has to move too
+- The title of `cyl_open` is still not sent to aethersafha: most programs give their own name, and the desktop has that
+
+### Fixed
+- After a full channel on AGNOS a Ctrl that was known only from the key it came with stayed held until the next key
+
 ## [0.3.0] - 2026-12-29
 
 The desktop's theme. A program that does not ask for it sees no difference.

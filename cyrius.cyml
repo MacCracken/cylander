@@ -30,7 +30,7 @@ stdlib = ["string", "alloc", "io", "syscalls", "chrono", "mmap"]
 # The other desktop: the client of aethersafha's display protocol, and of its clipboard.
 [deps.setu]
 git = "https://github.com/MacCracken/setu.git"
-tag = "0.11.0"
+tag = "0.13.0"
 modules = ["dist/setu.cyr"]
 
 [deps.takhti]

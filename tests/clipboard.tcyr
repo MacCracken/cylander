@@ -377,7 +377,7 @@ fn t_on_aethersafha() {
     sys_close(A_FD);
     # Without the flag, a program sees what it always saw.
     c = a_open(0);
-    assert_eq(load64(c + SETU_C_FLAGS), SETU_SURF_FULL_KEYS, "nothing is asked for");
+    assert_eq(load64(c + SETU_C_FLAGS) & SETU_SURF_CLIPBOARD, 0, "it is not asked for");
     assert_eq(cyl_copy(T_WIN, "x", 1), TAKHTI_NONE, "and nothing is there");
     cyl_close(T_WIN);
     sys_close(A_FD);
