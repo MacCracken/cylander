@@ -2,6 +2,12 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/), and versions follow [SemVer](https://semver.org/).
 
+## [0.4.1] - 2026-12-31
+
+### Fixed
+- A connection that `$WAYLAND_SOCKET` names was open in every program that the window's program started, which could then keep it
+  after the window was gone. It is closed there now, like the one that cylander makes itself. puka's audit found it
+
 ## [0.4.0] - 2026-12-31
 
 Keys with Ctrl, a title and a cursor on aethersafha. An aethersafha up to 0.19.9 has none of them and is sent nothing of it. On

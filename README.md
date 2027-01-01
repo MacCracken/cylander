@@ -95,7 +95,7 @@ modules = ["dist/takhti.cyr"]
 
 [deps.cylander]
 git = "https://github.com/MacCracken/cylander.git"
-tag = "0.4.0"
+tag = "0.4.1"
 modules = ["dist/cylander.cyr"]
 ```
 
@@ -107,7 +107,7 @@ modules = ["dist/cylander.cyr"]
 
 ## Checks
 
-`bash scripts/gates.sh`, about 20 seconds: 593 assertions on x86_64 and again on aarch64 under qemu, against two small
+`bash scripts/gates.sh`, about 20 seconds: 602 assertions on x86_64 and again on aarch64 under qemu, against two small
 desktops written for it; and the demo against a desktop made of libwayland-server, which takes every request apart
 itself, at seat versions 1, 5 and 9.
 

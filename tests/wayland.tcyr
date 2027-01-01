@@ -538,9 +538,30 @@ fn t_paths() {
     return 0;
 }
 
+# $WAYLAND_SOCKET: a connection that is there already.
+fn t_given() {
+    var ends[8];
+    var name[24];
+    assert_eq(sys_socketpair(1, 1, 0, &ends), 0, "a connection that others made");
+    var fd = load32(&ends);
+    store8(&name + fmt_int_buf(fd, &name), 0);
+    assert_eq(sys_fcntl(fd, 1, 0), 0, "which stays open in what we start");
+    assert_eq(cyl__wayland_given(&name), fd, "its number");
+    assert_eq(sys_fcntl(fd, 1, 0), 1, "and it does so no more");
+    assert_eq(sys_fcntl(load32(&ends + 4), 1, 0), 0, "nothing else is touched");
+    assert_eq(cyl__wayland_given(0), 0 - 1, "no variable");
+    assert_eq(cyl__wayland_given(""), 0 - 1, "an empty one");
+    assert_eq(cyl__wayland_given("7x"), 0 - 1, "one that is no number");
+    assert_eq(cyl__wayland_given("1234567"), 0 - 1, "and one that is too long");
+    sys_close(fd);
+    sys_close(load32(&ends + 4));
+    return 0;
+}
+
 fn main() {
     alloc_init();
     t_paths();
+    t_given();
     t_open_and_show();
     t_many_frames();
     t_kept_pixels();
