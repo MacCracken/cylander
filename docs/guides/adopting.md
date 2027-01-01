@@ -54,6 +54,6 @@ moved over with 0.2.1, and what they came upon is below. cyrius-doom has not.
 - **Several descriptors**, as puka has with its terminal: wait for `cyl_fd` and the others for `cyl_due` milliseconds, then
   call `cyl_next`. It never waits.
 
-## What none of this gives
+## Drawn by the graphics card
 
-A way to hand over frames from the GPU: see the [roadmap](../development/roadmap.md).
+A program whose pictures are made there has a [window of its own kind](graphics-card.md), with the same events.

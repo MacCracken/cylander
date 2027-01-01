@@ -1,0 +1,201 @@
+object;
+# gpu.cyr — a window that the graphics card draws into, by mabda: the square that follows the pointer, a floor that
+# turns with the mouse while that is held, and below on the left a light for every key that is down, by its USB number,
+# 16 in a row, the letters in the first two. Every event is a line on the terminal, as in demo.cyr, and the keys are the
+# same: M holds the pointer, F11 is the whole screen, Esc ends it.
+#
+#   bash scripts/gpu-demo.sh && build/gpu-demo [frames]
+#
+# What a program of its own needs of this: open_card, the loop in run, and the order at its end. docs/guides has the
+# same in few lines: graphics-card.md.
+include "lib/string.cyr"
+include "lib/fmt.cyr"
+include "lib/alloc.cyr"
+include "lib/vec.cyr"
+include "lib/str.cyr"
+include "lib/io.cyr"
+include "lib/args.cyr"
+include "lib/hashmap.cyr"
+include "lib/syscalls.cyr"
+include "lib/chrono.cyr"
+include "lib/tagged.cyr"
+include "lib/fnptr.cyr"
+include "lib/mmap.cyr"
+include "lib/sakshi.cyr"
+include "lib/dynlib.cyr"
+include "lib/thread_local.cyr"
+include "build/mabda/mabda.cyr"
+include "src/lib.cyr"
+include "src/gpu.cyr"
+include "programs/hands.cyr"
+
+# What the shader is told, in words of 32 bits: the window's size, the square, how far the mouse has turned, whether it
+# is held, and a bit for each key.
+enum Told { T_SIZE = 0; T_AT = 8; T_TURN = 16; T_HELD = 24; T_KEYS = 32; T_BYTES = 64; }
+var g_told: i64[8];
+var g_turn_x = 0;
+var g_turn_y = 0;
+
+var SHADER = "struct Told { size: vec2i, at: vec2i, turn: vec2i, held: vec2i, keys: array<vec4u, 2> }\n"
+    + "@group(0) @binding(0) var<uniform> told: Told;\n"
+    + "@vertex fn all(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {\n"
+    + "  return vec4f(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);\n"
+    + "}\n"
+    + "@fragment fn one(@builtin(position) p: vec4f) -> @location(0) vec4f {\n"
+    + "  let at = vec2i(p.xy);\n"
+    + "  let cell = vec2i(at.x, told.size.y - 1 - at.y) / 12;\n"
+    + "  if (cell.x < 16 && cell.y < 16) {\n"
+    + "    let key = u32((15 - cell.y) * 16 + cell.x);\n"
+    + "    let on = (told.keys[key / 128u][(key / 32u) % 4u] >> (key % 32u)) & 1u;\n"
+    + "    return select(vec4f(0.05, 0.05, 0.08, 1.0), vec4f(0.2, 1.0, 0.3, 1.0), on == 1u);\n"
+    + "  }\n"
+    + "  let d = abs(at - told.at);\n"
+    + "  if (d.x < 16 && d.y < 16) { return vec4f(0.9, 0.35, 0.03, 1.0); }\n"
+    + "  let floor = (at + told.turn / 256) >> vec2u(6u);\n"
+    + "  let light = select(0.02, 0.05, ((floor.x + floor.y) & 1) == 0);\n"
+    + "  return vec4f(light, light, light * (2.0 + f32(told.held.x) * 3.0), 1.0);\n"
+    + "}\n";
+
+var g_pipe = 0;
+var g_group = 0;
+var g_buffer = 0;
+
+fn fails(what): i64 {
+    say("gpu: "); say(what); say(": "); say(gpu_last_error_message()); say("\n");
+    return 0;
+}
+
+# mabda's surface in the window, for as many pictures as the screen shows, or 0.
+fn open_card(ctx, win): i64 {
+    var s = gpu_surface_wayland_new(ctx, cyl_gpu_display(win), cyl_gpu_surface(win));
+    if (s == 0) { return fails("there is no drawing into this window"); }
+    var caps[168];
+    memset(&caps, 0, 168);
+    gpu_surface_capabilities_of(ctx, s, &caps);
+    var format = MABDA_TEXFMT_BGRA8;
+    if (gpu_surface_caps_has_format(&caps, MABDA_TEXFMT_BGRA8_SRGB) == 1) { format = MABDA_TEXFMT_BGRA8_SRGB; }
+    var alpha = gpu_surface_caps_alpha_mode(&caps, 0);
+    if (gpu_surface_configure_of(ctx, s, cyl_width(win), cyl_height(win), format, GPU_PRESENT_AUTO_VSYNC, alpha) != 0) {
+        return fails("the card does not take the window");
+    }
+    # One triangle over all of it, and the shader does the rest.
+    var shader = gpu_shader_module_create(ctx, SHADER, strlen(SHADER));
+    if (shader == 0) { return fails("the shader"); }
+    var layout = gpu_bind_group_layout_new();
+    gpu_bgl_uniform(layout, 0, GPU_STAGE_FRAGMENT, 0, T_BYTES);
+    var bgl = gpu_bind_group_layout_create(ctx, layout);
+    g_buffer = gpu_buffer_create(ctx, T_BYTES, GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_COPY_DST);
+    var group = gpu_bind_group_new(bgl);
+    gpu_bg_buffer(group, 0, g_buffer, 0, T_BYTES);
+    g_group = gpu_bind_group_create(ctx, group);
+    var d = gpu_pipeline_desc_new(shader, "all");
+    gpu_pipeline_desc_fragment(d, shader, "one");
+    gpu_pipeline_desc_target(d, format, GPU_BLEND_NONE, GPU_WRITE_ALL);
+    gpu_pipeline_desc_bind_group_layout(d, 0, bgl);
+    g_pipe = gpu_render_pipeline_create_desc(ctx, d);
+    if (g_pipe == 0) { return fails("the pipeline"); }
+    return s;
+}
+
+# One picture. 1, or 0 when there was none to draw into: the next turn tries again.
+fn draw(ctx, s, win): i64 {
+    store32(&g_told + T_SIZE, cyl_width(win));
+    store32(&g_told + T_SIZE + 4, cyl_height(win));
+    store32(&g_told + T_AT, g_x);
+    store32(&g_told + T_AT + 4, g_y);
+    store32(&g_told + T_TURN, g_turn_x);
+    store32(&g_told + T_TURN + 4, g_turn_y);
+    store32(&g_told + T_HELD, cyl_pointer_held(win));
+    gpu_buffer_write(ctx, g_buffer, 0, &g_told, T_BYTES);
+    var frame = gpu_surface_acquire_target(ctx, s);
+    if (frame == 0) { return 0; }
+    var pd[576];
+    var black: f64[4];
+    black[0] = 0.0; black[1] = 0.0; black[2] = 0.0; black[3] = 1.0;
+    gpu_pass_desc_reset(&pd);
+    gpu_pass_desc_color(&pd, frame, GPU_LOAD_CLEAR, &black);
+    var pass = gpu_render_pass_begin_desc(ctx, &pd);
+    if (pass == 0) { return fails("a picture"); }
+    gpu_render_pass_set_pipeline(ctx, pass, g_pipe);
+    gpu_render_pass_set_bind_group(ctx, pass, 0, g_group, 0, 0);
+    gpu_render_pass_draw_vertices(ctx, pass, 3, 1, 0, 0);
+    gpu_render_pass_end(ctx, pass);
+    return gpu_surface_present(ctx, s) == 0;
+}
+
+fn light(ev): i64 {
+    var at = &g_told + T_KEYS + 4 * (cyl_event_usage(ev) / 32);
+    var bit = 1 << (cyl_event_usage(ev) % 32);
+    store32(at, load32(at) | bit);
+    if (cyl_event_value(ev) == 0) { store32(at, load32(at) ^ bit); }
+    return 0;
+}
+
+# One event: 1 when it is the end.
+fn happened(ctx, s, win, ev): i64 {
+    var kind = cyl_event_kind(ev);
+    if (kind == CYL_EV_KEY) { light(ev); }
+    # Without the keyboard no release is told, and nothing is held.
+    if (kind == CYL_EV_FOCUS) { memset(&g_told + T_KEYS, 0, 32); }
+    if (kind == CYL_EV_RELATIVE) {
+        g_turn_x = g_turn_x + cyl_event_x(ev);
+        g_turn_y = g_turn_y + cyl_event_y(ev);
+    }
+    if (on_event(win, ev) == 1) { return 1; }
+    # cyl_resize has been called by now, and the card has to know.
+    if (kind == CYL_EV_RESIZE) { gpu_surface_resize(ctx, s, cyl_width(win), cyl_height(win)); }
+    return 0;
+}
+
+fn run(ctx, win, frames): i64 {
+    var s = open_card(ctx, win);
+    if (s == 0) { return 1; }
+    var ev[72];
+    var shown = 0;
+    var ends = 0;
+    var r = 0;
+    var from = clock_now_ms();
+    while (ends == 0) {
+        # Everything that happened, and then a picture. That waits for the screen, so nothing else has to.
+        r = cyl_next(win, &ev);
+        while (r == 1 && ends == 0) {
+            ends = happened(ctx, s, win, &ev);
+            r = cyl_next(win, &ev);
+        }
+        if (r < 0) { say("gpu: the desktop is gone\n"); break; }
+        if (draw(ctx, s, win) == 1) { shown = shown + 1; }
+        else {
+            # A window that is not seen, or has another size by now: the surface is made anew, and not at once.
+            gpu_surface_resize(ctx, s, cyl_width(win), cyl_height(win));
+            cyl_wait(win, 20);
+        }
+        if (frames > 0 && shown >= frames) { ends = 1; }
+    }
+    say("gpu: "); say_int(shown); say(" pictures of ");
+    say_int(cyl_width(win)); say(" by "); say_int(cyl_height(win)); say(" in ");
+    say_int(clock_now_ms() - from); say(" ms\n");
+    # What the card has of the window goes before the window.
+    gpu_surface_release(ctx, s);
+    return r < 0;
+}
+
+# What mabda's starter calls: with the functions of its library, and the graphics card, or 0 when there is none.
+#must_use
+fn mabda_main(table, card): i64 {
+    args_init();
+    var frames = 0;
+    if (argc() > 1) {
+        var a = argv(1);
+        while (load8(a) >= 48 && load8(a) <= 57) { frames = frames * 10 + load8(a) - 48; a = a + 1; }
+    }
+    wgpu_ffi_init_table(table);
+    if (card == 0) { say("gpu: there is no graphics card\n"); return 1; }
+    var t, ctx = gpu_context_from_preinit(card);
+    if (ctx == 0) { fails("the graphics card"); return 1; }
+    memset(&g_told, 0, T_BYTES);
+    var win = cyl_gpu_open("cylander", "cylander-gpu", 960, 540, 320, 200, CYL_CLIPBOARD);
+    if (win == 0) { say("gpu: "); say(cyl_error_text()); say("\n"); return 1; }
+    var code = run(ctx, win, frames);
+    cyl_close(win);
+    return code;
+}

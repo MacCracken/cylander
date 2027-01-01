@@ -46,8 +46,8 @@ jobs:
           cyrius deps
 
       - name: Tools for the checks
-        # Without qemu the suites run on x86_64 only, and without libwayland-server the demo is not checked against it:
-        # gates.sh would SKIP both by name.
+        # Without qemu the suites run on x86_64 only, and without libwayland neither the window for the graphics card nor the
+        # demo is checked against it: gates.sh would SKIP them by name.
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq qemu-user libwayland-dev libwayland-bin wayland-protocols pkg-config gcc

@@ -1,0 +1,75 @@
+# hands.cyr — what the demos do with an event, and say of it: demo.cyr, gpu.cyr, and tests/card.cyr, which is to say the
+# same as demo.cyr word for word.
+include "lib/fmt.cyr"
+
+var g_x = 100;                    # where the square is
+var g_y = 100;
+var g_hold = 0;
+
+fn say(s): i64 { return file_write(1, s, strlen(s)); }
+fn say_int(v): i64 { var b[32]; var n = fmt_int_buf(v, &b); return file_write(1, &b, n); }
+
+# The square to "x y", if the text is that.
+fn to_place(text): i64 {
+    say("pasted "); say(text); say("\n");
+    var n: i64[2];
+    var k = 0;
+    while (k < 2) {
+        var i = 0;
+        n[k] = 0;
+        while (i < 5 && load8(text) >= 48 && load8(text) <= 57) {
+            n[k] = n[k] * 10 + load8(text) - 48;
+            text = text + 1;
+            i = i + 1;
+        }
+        if (i == 0 || (k == 0 && load8(text) != 32)) { return 0; }
+        text = text + 1;
+        k = k + 1;
+    }
+    g_x = n[0];
+    g_y = n[1];
+    return 1;
+}
+
+fn on_event(win, ev): i64 {
+    var kind = cyl_event_kind(ev);
+    say(cyl_event_name(kind));
+    say(" code "); say_int(cyl_event_code(ev));
+    say(" value "); say_int(cyl_event_value(ev));
+    say(" mods "); say_int(cyl_event_mods(ev));
+    say(" at "); say_int(cyl_event_x(ev));
+    say(","); say_int(cyl_event_y(ev));
+    say("\n");
+    if (kind == CYL_EV_CLOSE) { return 1; }
+    if (kind == CYL_EV_RESIZE) { cyl_resize(win); }
+    if (kind == CYL_EV_MOTION) { g_x = cyl_event_x(ev); g_y = cyl_event_y(ev); }
+    if (kind == CYL_EV_WHEEL) { g_y = g_y - cyl_event_px(ev) / 256; }
+    if (kind == CYL_EV_RELATIVE) { g_x = g_x + cyl_event_x(ev) / 256; g_y = g_y + cyl_event_y(ev) / 256; }
+    if (kind == CYL_EV_PASTE) { to_place(cyl_pasted(win)); }
+    if (kind == CYL_EV_KEY && cyl_event_value(ev) == 1 && cyl_event_mods(ev) == CYL_CTRL) {
+        var what = takhti_key(cyl_event_usage(ev));
+        if (what == TAKHTI_COPY) {
+            var text[64];
+            var n = fmt_int_buf(g_x, &text);
+            store8(&text + n, 32);
+            n = n + 1 + fmt_int_buf(g_y, &text + n + 1);
+            say("copy "); say_int(cyl_copy(win, &text, n)); say("\n");
+        }
+        if (what == TAKHTI_PASTE && cyl_paste(win) == 0) { say("nothing to paste\n"); }
+        return 0;
+    }
+    if (kind == CYL_EV_KEY && cyl_event_value(ev) != 0) {
+        var u = cyl_event_usage(ev);
+        if (u == 0x29) { return 1; }
+        if (u == 0x4F) { g_x = g_x + 8; }
+        if (u == 0x50) { g_x = g_x - 8; }
+        if (u == 0x51) { g_y = g_y + 8; }
+        if (u == 0x52) { g_y = g_y - 8; }
+        if (u == 0x10 && cyl_event_value(ev) == 1) {
+            g_hold = 1 - g_hold;
+            if (cyl_hold_pointer(win, g_hold) == 0) { say("this desktop cannot hold the pointer\n"); }
+        }
+        if (u == 0x44 && cyl_event_value(ev) == 1) { cyl_set_fullscreen(win, 1 - cyl_fullscreen(win)); }
+    }
+    return 0;
+}

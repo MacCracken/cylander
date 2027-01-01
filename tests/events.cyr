@@ -1,0 +1,287 @@
+# events.cyr — keys, the pointer and the screen, for either window on Wayland: wayland.tcyr has them for the one of our
+# own socket, and gpu.cyr for the one that libwayland carries. What comes of them is the same.
+
+fn t_keys() {
+    var ev[72];
+    desk_prepare();
+    desk_open(100, 100, 0, 0, 0);
+    var kbd = on(_CW_KEYBOARD);
+    desk_says3(kbd, 1, 5, on(_CW_SURFACE), 0);                                  # enter, with no key held
+    assert_eq(next(&ev), CYL_EV_FOCUS, "the keyboard comes");
+    assert_eq(cyl_event_value(&ev), 1, "here");
+    assert_eq(cyl_focused(T_WIN), 1, "and that can be asked");
+    var mods: i64[5];
+    mods[0] = 6; mods[1] = 5; mods[2] = 0; mods[3] = 0; mods[4] = 0;           # Shift and Control
+    desk_says(kbd, 4, &mods, 5);
+    desk_says4(kbd, 3, 7, 1000, 30, 1);                                        # KEY_A
+    assert_eq(next(&ev), CYL_EV_KEY, "a key");
+    assert_eq(cyl_event_code(&ev), 30, "by Linux's number");
+    assert_eq(cyl_event_usage(&ev), 4, "and by that of USB");
+    assert_eq(cyl_event_value(&ev), 1, "pressed");
+    assert_eq(cyl_event_mods(&ev), CYL_SHIFT | CYL_CTRL, "with what is held");
+    # The desktop said 40 a second after 300 ms.
+    var at = clock_now_ms();
+    assert_eq(next(&ev), CYL_EV_KEY, "held, it repeats");
+    assert_eq(cyl_event_value(&ev), 2, "as a repeat");
+    assert(clock_now_ms() - at >= 280, "not before its time");
+    next(&ev);
+    assert_eq(cyl_event_value(&ev), 2, "and again");
+    desk_says4(kbd, 3, 8, 1400, 30, 0);
+    var repeats = 0;
+    while (next(&ev) == CYL_EV_KEY && cyl_event_value(&ev) == 2) { repeats = repeats + 1; }
+    assert_eq(cyl_event_value(&ev), 0, "let go");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "nothing more is due");
+    # Shift alone does not repeat, and leaving ends what does.
+    desk_says4(kbd, 3, 9, 1500, 42, 1);
+    next(&ev);
+    assert_eq(cyl_event_usage(&ev), 0xE1, "Shift is a key too");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "that does not repeat");
+    desk_says4(kbd, 3, 10, 1600, 31, 1);
+    next(&ev);
+    assert(cyl_due(T_WIN) >= 0, "another does");
+    desk_says2(kbd, 2, 11, on(_CW_SURFACE));                                    # leave
+    assert_eq(next(&ev), CYL_EV_FOCUS, "the keyboard goes");
+    assert_eq(cyl_event_value(&ev), 0, "away");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "and nothing is held");
+    assert_eq(cyl_mods(T_WIN), 0, "no modifier either");
+    desk_stop();
+
+    desk_prepare();
+    desk_open(100, 100, 0, 0, CYL_NO_REPEAT);
+    desk_says4(on(_CW_KEYBOARD), 3, 7, 1000, 30, 1);
+    next(&ev);
+    assert_eq(cyl_due(T_WIN), 0 - 1, "a program that wants no repeats has none");
+    desk_stop();
+    return 0;
+}
+
+fn t_pointer() {
+    var ev[72];
+    desk_prepare();
+    desk_open(100, 100, 0, 0, 0);
+    var p = on(_CW_POINTER);
+    desk_says4(p, 0, 21, on(_CW_SURFACE), 10 * 256 + 128, 20 * 256);            # enter at 10.5, 20
+    assert_eq(next(&ev), CYL_EV_POINTER, "the pointer comes");
+    assert_eq(cyl_event_x(&ev), 10, "at its place");
+    assert(seen(D_SHAPE, 1), "with a cursor");
+    assert_eq(load64(S + D_SHAPE), 1, "the arrow");
+    cyl_set_cursor(T_WIN, CYL_CURSOR_TEXT);
+    assert(seen(D_SHAPE, 9), "or the one for text");
+    cyl_set_cursor(T_WIN, CYL_CURSOR_NONE);
+    assert(seen(D_CURSORS, 1), "or none");
+    assert_eq(load64(S + D_ARROW), 0, "which is no surface");
+    # Three motions in a row are one, and a button is after them.
+    var together[128];
+    var i = 0;
+    while (i < 3) {
+        store32(&together + 20 * i, p);
+        store32(&together + 20 * i + 4, (20 << 16) | 2);
+        store32(&together + 20 * i + 8, 0);
+        store32(&together + 20 * i + 12, (30 + i) * 256);
+        store32(&together + 20 * i + 16, 40 * 256);
+        i = i + 1;
+    }
+    store32(&together + 60, p);
+    store32(&together + 64, (24 << 16) | 3);
+    store32(&together + 68, 22); store32(&together + 72, 0); store32(&together + 76, 0x111); store32(&together + 80, 1);
+    file_write(T_PIPE, &together, 84);
+    assert_eq(next(&ev), CYL_EV_MOTION, "a motion");
+    assert_eq(cyl_event_x(&ev), 32, "the last of three");
+    assert_eq(next(&ev), CYL_EV_BUTTON, "then the button");
+    assert_eq(cyl_event_code(&ev), 2, "the right one");
+    assert_eq(cyl_event_x(&ev), 32, "where the pointer is");
+    # Held and drawn out of the window to the left
+    desk_says3(p, 2, 0, 0xFFFFFB00, 40 * 256);
+    next(&ev);
+    assert_eq(cyl_event_x(&ev), 0 - 5, "a place outside has a sign");
+    desk_says4(p, 3, 23, 0, 0x111, 0);
+    next(&ev);
+    assert_eq(cyl_event_value(&ev), 0, "the release");
+
+    # The wheel: one detent down, of 15 pixels. Seat 8 counts in 120ths, and seat 7, which is all that libwayland 1.20
+    # knows, in ones.
+    desk_says1(p, 6, 0);
+    if (w(_CW_SEAT_V) >= 8) { desk_says2(p, 9, 0, 120); } else { desk_says2(p, 8, 0, 1); }
+    desk_says3(p, 4, 0, 0, 15 * 256);
+    desk_says(p, 5, 0, 0);
+    assert_eq(next(&ev), CYL_EV_WHEEL, "the wheel");
+    assert_eq(cyl_event_value(&ev), 0 - 120, "a detent towards the user");
+    assert_eq(cyl_event_px(&ev), 0 - 15 * 256, "and how far that is");
+    assert_eq(cyl_event_code(&ev), 0, "from a wheel");
+    # A finger, a pixel and a half up: no detents, and the source said after the distance, as Hyprland does
+    desk_says3(p, 4, 0, 0, 0xFFFFFE80);
+    desk_says1(p, 6, 1);
+    desk_says(p, 5, 0, 0);
+    next(&ev);
+    assert_eq(cyl_event_px(&ev), 384, "a pixel and a half");
+    assert_eq(cyl_event_value(&ev), 12, "a tenth of a detent");
+    assert_eq(cyl_event_code(&ev), 1, "from a finger");
+    # Sideways
+    desk_says3(p, 4, 0, 1, 15 * 256);
+    desk_says(p, 5, 0, 0);
+    assert_eq(next(&ev), CYL_EV_WHEEL_H, "sideways");
+    assert_eq(cyl_event_value(&ev), 0 - 120, "to the right");
+    desk_says2(p, 1, 24, on(_CW_SURFACE));
+    assert_eq(next(&ev), CYL_EV_POINTER, "the pointer goes");
+    # The mouse is unplugged and plugged in again.
+    desk_says1(on(_CW_SEAT), 0, 2);
+    desk_says1(on(_CW_SEAT), 0, 3);
+    desk_says1(on(_CW_TOP), 1, 0);
+    next(&ev);
+    assert(w(_CW_POINTER) != 0, "there is a pointer again");
+    desk_stop();
+
+    # An old seat and no cursors by name: an arrow of our own, and a wheel without frames.
+    desk_prepare();
+    store64(S + D_SEAT_V, 3);
+    store64(S + D_NO_SHAPES, 1);
+    store64(S + D_NO_DECOR, 1);
+    desk_open(100, 100, 0, 0, 0);
+    p = on(_CW_POINTER);
+    desk_says4(p, 0, 21, on(_CW_SURFACE), 0, 0);
+    next(&ev);
+    assert(seen(D_CURSORS, 1), "a cursor");
+    assert_eq(load64(S + D_ARROW), 1, "drawn here");
+    desk_says3(p, 4, 0, 0, 30 * 256);
+    assert_eq(next(&ev), CYL_EV_WHEEL, "the wheel");
+    assert_eq(cyl_event_value(&ev), 0 - 240, "two detents");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "nothing due");
+    desk_stop();
+    return 0;
+}
+
+# The mouse moved over the window: by `x`, `y` in 1/256 pixel, and by twice that with the desktop's acceleration.
+fn moved(x, y) {
+    var a: i64[6];
+    a[0] = 0; a[1] = 0; a[2] = 2 * x; a[3] = 2 * y; a[4] = x; a[5] = y;
+    return desk_says(on(_CW_TURN), 0, &a, 6);
+}
+
+# A game that looks around with the mouse.
+fn t_hold() {
+    var ev[72];
+    desk_prepare();
+    desk_open(100, 100, 0, 0, 0);
+    assert_eq(cyl_has(T_WIN, CYL_HAS_HOLD), 1, "this desktop can hold the pointer");
+    assert_eq(w(_CW_HOLDER) + w(_CW_TURNER), 0, "and is asked for nothing of it before the program wants it");
+    var p = on(_CW_POINTER);
+    desk_says4(p, 0, 21, on(_CW_SURFACE), 50 * 256, 60 * 256);
+    next(&ev);
+    assert(seen(D_SHAPE, 1), "the cursor is seen");
+    assert_eq(cyl_hold_pointer(T_WIN, 1), 1, "it is asked for");
+    assert_eq(cyl_hold_pointer(T_WIN, 1), 1, "and again, which is nothing new");
+    assert(seen(D_LOCKS, 1), "the desktop hears of it");
+    assert_eq(load64(S + D_LIFETIME), 2, "for good");
+    assert_eq(load64(S + D_TURNS), 1, "and of how far the mouse goes");
+    assert_eq(cyl_pointer_held(T_WIN), 0, "it does so when it likes");
+    moved(256, 0);
+    desk_says4(p, 3, 23, 0, 0x110, 1);
+    assert_eq(next(&ev), CYL_EV_BUTTON, "until then the distance is not told: the cursor moves, and that is");
+    desk_says(on(_CW_HOLD), 0, 0, 0);
+    moved(300, 0xFFFFFF00);
+    moved(0xFFFFFFF6, 0xFFFFFF00);
+    moved(10, 5);
+    desk_says4(p, 3, 23, 0, 0x110, 0);
+    # As many as there are until the button, however they came
+    var x = 0;
+    var y = 0;
+    var kind = next(&ev);
+    while (kind == CYL_EV_RELATIVE) {
+        x = x + cyl_event_x(&ev);
+        y = y + cyl_event_y(&ev);
+        kind = next(&ev);
+    }
+    assert_eq(x, 300, "all that it went to the right");
+    assert_eq(y, 0 - 507, "and up, without the desktop's acceleration");
+    assert_eq(kind, CYL_EV_BUTTON, "and then the button");
+    assert_eq(cyl_event_x(&ev), 50, "where the pointer is held");
+    assert_eq(cyl_pointer_held(T_WIN), 1, "it is held now");
+    assert(seen(D_CURSORS, 1), "and the cursor is not seen");
+    assert_eq(load64(S + D_ARROW), 0, "nor one of our own");
+    # The user turns to another window, and comes back.
+    store64(S + D_SHAPE, 0);
+    desk_says(on(_CW_HOLD), 1, 0, 0);
+    moved(256, 0);
+    assert_eq(next(&ev), 0, "let go of by the desktop, nothing is told");
+    assert_eq(cyl_pointer_held(T_WIN), 0, "which can be asked");
+    assert(seen(D_SHAPE, 1), "and the cursor is back");
+    desk_says(on(_CW_HOLD), 0, 0, 0);
+    moved(7, 0);
+    assert_eq(next(&ev), CYL_EV_RELATIVE, "it is held again");
+    assert_eq(cyl_event_x(&ev), 7, "without anybody asking");
+    assert_streq(cyl_event_name(CYL_EV_RELATIVE), "relative", "by its name");
+    # The mouse is unplugged, and another one plugged in.
+    desk_says1(on(_CW_SEAT), 0, 2);
+    assert_eq(next(&ev), CYL_EV_POINTER, "the pointer is gone");
+    assert_eq(cyl_pointer_held(T_WIN), 0, "and nothing held");
+    desk_says1(on(_CW_SEAT), 0, 3);
+    next(&ev);
+    assert(seen(D_LOCKS, 2), "the new one is to be held as well");
+    assert_eq(load64(S + D_TURNS), 1, "and the old one is given back");
+    desk_says(on(_CW_HOLD), 0, 0, 0);
+    moved(9, 9);
+    assert_eq(next(&ev), CYL_EV_RELATIVE, "it is");
+    # What moved while the program was busy is not for after that.
+    moved(1000, 1000);
+    sleep_ms(30);
+    cyl_wait(T_WIN, 100);
+    cyl__wayland_read(T_WIN, 0);
+    cyl_forget(T_WIN);
+    assert_eq(next(&ev), 0, "what moved before is forgotten");
+    cyl_hold_pointer(T_WIN, 0);
+    assert_eq(cyl_pointer_held(T_WIN), 0, "the program lets it go");
+    cyl_hold_pointer(T_WIN, 1);
+    assert(seen(D_LOCKS, 3), "and takes it again");
+    desk_stop();
+
+    desk_prepare();
+    store64(S + D_NO_HOLD, 1);
+    desk_open(100, 100, 0, 0, 0);
+    assert_eq(cyl_has(T_WIN, CYL_HAS_HOLD), 0, "one that cannot hold it");
+    assert_eq(cyl_hold_pointer(T_WIN, 1), 0, "says so");
+    assert_eq(cyl_pointer_held(T_WIN), 0, "and nothing is held");
+    desk_stop();
+    return 0;
+}
+
+# A size from the desktop, with one state: 2 is the full screen.
+fn sized(width, height, state) {
+    var a: i64[4];
+    a[0] = width; a[1] = height; a[2] = 4; a[3] = state;
+    return desk_says(on(_CW_TOP), 0, &a, 4);
+}
+fn t_fullscreen() {
+    var ev[72];
+    desk_prepare();
+    desk_open(300, 200, 120, 80, 0);
+    assert_eq(cyl_has(T_WIN, CYL_HAS_FULLSCREEN), 1, "the whole screen can be had");
+    assert_eq(cyl_fullscreen(T_WIN), 0, "and is not");
+    assert_eq(cyl_set_fullscreen(T_WIN, 1), 1, "it is asked for");
+    assert(seen(D_FULL, 1), "of the desktop");
+    assert_eq(cyl_fullscreen(T_WIN), 0, "which has the say");
+    sized(1920, 1080, 2);
+    assert_eq(next(&ev), CYL_EV_RESIZE, "another size");
+    assert_eq(cyl_event_x(&ev), 1920, "that of the screen");
+    assert_eq(cyl_fullscreen(T_WIN), 1, "it has it");
+    cyl_resize(T_WIN);
+    # Another screen, and then back: this desktop leaves the size to us.
+    sized(1280, 720, 2);
+    next(&ev);
+    cyl_resize(T_WIN);
+    assert_eq(cyl_height(T_WIN), 720, "a smaller one");
+    cyl_set_fullscreen(T_WIN, 0);
+    assert(seen(D_FULL, 2), "given back");
+    sized(0, 0, 4);
+    assert_eq(next(&ev), CYL_EV_RESIZE, "a size again");
+    assert_eq(cyl_event_x(&ev), 300, "the one from before");
+    assert_eq(cyl_event_y(&ev), 200, "both ways");
+    assert_eq(cyl_fullscreen(T_WIN), 0, "and a window");
+    # A state is read only where the message has it.
+    var a: i64[4];
+    a[0] = 0; a[1] = 0; a[2] = 0x7FFFFFFC; a[3] = 2;
+    if (T_OPENS == 0) { desk_says(on(_CW_TOP), 0, &a, 4); } else { sized(0, 0, 2); }
+    next(&ev);
+    assert_eq(cyl_fullscreen(T_WIN), 1, "a length that cannot be reads no further than there is");
+    desk_stop();
+    return 0;
+}

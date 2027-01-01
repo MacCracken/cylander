@@ -1,7 +1,7 @@
 [package]
 name = "cylander"
 version = "${file:VERSION}"
-description = "cylander — one window for a Cyrius program, on Wayland and on the AGNOS desktop: pixels out, keys and pointer in, behind one contract. No libwayland."
+description = "cylander — one window for a Cyrius program, on Wayland and on the AGNOS desktop: pixels out, keys and pointer in, behind one contract. No libwayland, but for a window that the graphics card draws into."
 license = "GPL-3.0-only"
 repository = "https://github.com/MacCracken/cylander"
 language = "cyrius"
@@ -23,6 +23,11 @@ modules = [
     "src/clipboard.cyr",
     "src/open.cyr",
 ]
+
+# dist/cylander-gpu.cyr: a window that the graphics card draws into, by libwayland. It goes behind dist/cylander.cyr, in
+# a program that runs with C's library, as mabda's starter makes them. Nobody else has anything of it.
+[lib.gpu]
+modules = ["src/gpu.cyr"]
 
 [deps]
 stdlib = ["string", "alloc", "io", "syscalls", "chrono", "mmap"]

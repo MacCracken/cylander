@@ -28,3 +28,4 @@ and refuses Wayland for good.
 - A program copies nothing on Wayland, and once on setu, as setu's client did before.
 - cylander depends on setu, and so it does not compile where setu does not.
 - The four programs keep their clients until each is moved over, which is for each to decide.
+- [ADR 002](002-a-window-for-the-graphics-card.md) adds a window without pixels, behind the same contract for all the rest.

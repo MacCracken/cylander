@@ -1,0 +1,38 @@
+# bundles.tcyr — the two bundles as a program has them, one behind the other, in a program without C's library: what the
+# second one says there, and that the first one has nothing of it.
+include "lib/assert.cyr"
+include "dist/cylander.cyr"
+include "dist/cylander-gpu.cyr"
+
+fn main() {
+    alloc_init();
+    assert_eq(cyl_gpu_open("", "", 100, 100, 0, 0, 0), 0, "without C's library there is no window for a graphics card");
+    assert_eq(cyl_error(), CYL_ERR_LIBRARY, "and that is why");
+    assert_eq(cyl__gpu_loaded("dlopen"), 0, "as nobody has loaded one");
+    assert(strlen(cyl_error_text()) > 40, "in words");
+    var ends[8];
+    assert_eq(sys_socketpair(1, 1, 0, &ends), 0, "a connection that is there already");
+    assert_eq(cyl_gpu_open_over(load32(&ends), "", "", 100, 100, 0, 0, 0), 0, "does not help");
+    assert(sys_fcntl(load32(&ends), 1, 0) < 0, "and is closed, as it was given away");
+    sys_close(load32(&ends + 4));
+    assert_eq(cyl_gpu_display(0) + cyl_gpu_surface(0), 0, "no window has no addresses");
+    # The lines that say what an interface is are taken apart without libwayland.
+    var faces = cyl__gpu_faces();
+    assert(faces != 0, "the interfaces");
+    var top = cyl__gpu_named(faces, _CYL_GPU_FACES, "xdg_toplevel");
+    assert_eq(load32(top + 12), 14, "xdg_toplevel has 14 requests");
+    assert_eq(load32(top + 24), 2, "and two events");
+    assert_streq(load64(load64(top + 16) + 24 * 11), "set_fullscreen", "the eleventh");
+    assert_streq(load64(load64(top + 16) + 24 * 11 + 8), "?o", "may have a screen");
+    assert_streq(load64(load64(top + 32)), "configure", "the first event");
+    assert_streq(load64(load64(top + 32) + 8), "iia", "with a size and states");
+    var xdg = cyl__gpu_named(faces, _CYL_GPU_FACES, "xdg_surface");
+    assert_eq(load64(load64(load64(xdg + 16) + 24 + 16)), top, "an xdg_surface makes one");
+    var last = cyl__gpu_named(faces, _CYL_GPU_FACES, "zwp_relative_pointer_manager_v1");
+    assert_eq(load32(last + 24), 0, "the last one has no events");
+    assert_eq(cyl__gpu_named(faces, _CYL_GPU_FACES, "wl_seat"), 0, "and libwayland's own are not among them");
+    if (assert_summary() != 0) { return 1; }
+    return 0;
+}
+var r = main();
+sys_exit_group(r);

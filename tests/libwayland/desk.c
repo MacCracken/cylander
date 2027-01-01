@@ -4,7 +4,7 @@
  * takes every request apart: it ends the connection for a wrong length, type, id, version or descriptor, and its own
  * wl_shm checks the pools and buffers. What is below only answers, plays a few events, and says what it saw.
  *
- *   desk <socket name> <file for the last frame> <seat version> <compositor version> <bare: no decorations or shapes>
+ *   desk <socket name> <file for the last frame> <seat version> <compositor version> <bare: no decorations or shapes, and no holding of the pointer>
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -16,11 +16,15 @@
 #include "xdg-shell.h"
 #include "xdg-decoration.h"
 #include "cursor-shape.h"
+#include "pointer-constraints.h"
+#include "relative-pointer.h"
 
 static struct wl_display *display;
 static struct wl_resource *top, *xdg, *window, *keyboard, *pointer, *attached;
 static const char *out;
 static int commits, frames, shapes, cursors, pongs, acks, resized, step, damage;
+static struct wl_resource *held, *relative;
+static int holds, moved, full, back;
 
 static void destroy(struct wl_client *c, struct wl_resource *r) { wl_resource_destroy(r); }
 static void nothing() {}
@@ -83,11 +87,17 @@ static void s_damage(struct wl_client *c, struct wl_resource *r, int32_t x, int3
 static void s_frame(struct wl_client *c, struct wl_resource *r, uint32_t id) {
     ((struct surface *)wl_resource_get_user_data(r))->callback = wl_resource_create(c, &wl_callback_interface, 1, id);
 }
-static void configure(int w, int h) {
-    struct wl_array none;
-    wl_array_init(&none);
-    xdg_toplevel_send_configure(top, w, h, &none);
+static void configure(int w, int h, int state) {
+    struct wl_array states;
+    wl_array_init(&states);
+    if (state) *(uint32_t *)wl_array_add(&states, 4) = state;
+    xdg_toplevel_send_configure(top, w, h, &states);
     xdg_surface_send_configure(xdg, wl_display_next_serial(display));
+    wl_array_release(&states);
+}
+static void tap(uint32_t serial, uint32_t key) {
+    wl_keyboard_send_key(keyboard, serial, 20, key, 1);
+    wl_keyboard_send_key(keyboard, serial, 21, key, 0);
 }
 static void play(void) {
     uint32_t s = wl_display_next_serial(display);
@@ -117,7 +127,16 @@ static void play(void) {
         wl_pointer_send_axis(pointer, 5, 0, wl_fixed_from_int(15));
         if (v >= 5) wl_pointer_send_frame(pointer);
     }
-    if (step == 3) configure(640, 360);
+    if (step == 3) configure(640, 360, 0);
+    /* M: the pointer is held, and let go. In between, once it is, the mouse moves. */
+    if ((step == 7 || step == (moved ? moved + 2 : 11)) && keyboard) tap(s, 50);
+    if (held && relative && !moved) {
+        moved = step;
+        zwp_relative_pointer_v1_send_relative_motion(relative, 0, 5000, wl_fixed_from_int(8), wl_fixed_from_int(-4), wl_fixed_from_int(4), wl_fixed_from_double(-2.5));
+        zwp_relative_pointer_v1_send_relative_motion(relative, 0, 6000, wl_fixed_from_int(2), 0, wl_fixed_from_int(1), 0);
+        if (wl_resource_get_version(pointer) >= 5) wl_pointer_send_frame(pointer);
+    }
+    if ((step == 13 || step == 17) && keyboard) tap(s, 87);    /* F11, the whole screen, and again */
     if ((step == 5 || step == 20) && keyboard) {                /* Ctrl+C, and when the other one has copied, Ctrl+V */
         uint32_t key = step == 5 ? 46 : 47;
         wl_keyboard_send_key(keyboard, s, 10, 29, 1);
@@ -132,7 +151,7 @@ static void play(void) {
 static void s_commit(struct wl_client *c, struct wl_resource *r) {
     struct surface *s = wl_resource_get_user_data(r);
     if (r != window) return;
-    if (!s->buffer) { configure(0, 0); return; }
+    if (!s->buffer) { configure(0, 0, 0); return; }
     struct wl_shm_buffer *b = wl_shm_buffer_get(s->buffer);
     int w = wl_shm_buffer_get_width(b), h = wl_shm_buffer_get_height(b);
     commits++;
@@ -165,10 +184,12 @@ static const struct wl_compositor_interface compositor = { .create_surface = cre
 static void set_title(struct wl_client *c, struct wl_resource *r, const char *t) { printf("title %s\n", t); }
 static void set_app(struct wl_client *c, struct wl_resource *r, const char *t) { printf("app %s\n", t); }
 static void set_min(struct wl_client *c, struct wl_resource *r, int32_t w, int32_t h) { printf("least %dx%d\n", w, h); }
+static void set_full(struct wl_client *c, struct wl_resource *r, struct wl_resource *output) { full++; configure(800, 450, XDG_TOPLEVEL_STATE_FULLSCREEN); }
+static void unset_full(struct wl_client *c, struct wl_resource *r) { back++; configure(0, 0, XDG_TOPLEVEL_STATE_ACTIVATED); }
 static const struct xdg_toplevel_interface toplevel = {
     .destroy = destroy, .set_parent = nothing, .set_title = set_title, .set_app_id = set_app, .show_window_menu = nothing,
     .move = nothing, .resize = nothing, .set_max_size = nothing, .set_min_size = set_min, .set_maximized = nothing,
-    .unset_maximized = nothing, .set_fullscreen = nothing, .unset_fullscreen = nothing, .set_minimized = nothing,
+    .unset_maximized = nothing, .set_fullscreen = set_full, .unset_fullscreen = unset_full, .set_minimized = nothing,
 };
 static void get_toplevel(struct wl_client *c, struct wl_resource *r, uint32_t id) {
     top = wl_resource_create(c, &xdg_toplevel_interface, wl_resource_get_version(r), id);
@@ -221,11 +242,31 @@ static void get_device(struct wl_client *c, struct wl_resource *r, uint32_t id, 
 }
 static const struct wp_cursor_shape_manager_v1_interface shaper = { .destroy = destroy, .get_pointer = get_device };
 
+/* The pointer that is held. libwayland has checked what came; that the window and the pointer are the right ones is ours. */
+static void unheld(struct wl_resource *r) { held = NULL; }
+static const struct zwp_locked_pointer_v1_interface lock = { .destroy = destroy, .set_cursor_position_hint = nothing, .set_region = nothing };
+static void lock_pointer(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *s, struct wl_resource *p, struct wl_resource *region, uint32_t lifetime) {
+    if (held) { wl_resource_post_error(r, ZWP_POINTER_CONSTRAINTS_V1_ERROR_ALREADY_CONSTRAINED, "twice"); return; }
+    held = wl_resource_create(c, &zwp_locked_pointer_v1_interface, 1, id);
+    wl_resource_set_implementation(held, &lock, NULL, unheld);
+    holds += s == window && p == pointer && !region && lifetime == ZWP_POINTER_CONSTRAINTS_V1_LIFETIME_PERSISTENT;
+    zwp_locked_pointer_v1_send_locked(held);
+}
+static const struct zwp_pointer_constraints_v1_interface constraints = { .destroy = destroy, .lock_pointer = lock_pointer, .confine_pointer = nothing };
+static void unmoved(struct wl_resource *r) { relative = NULL; }
+static const struct zwp_relative_pointer_v1_interface moves = { .destroy = destroy };
+static void get_relative(struct wl_client *c, struct wl_resource *r, uint32_t id, struct wl_resource *p) {
+    relative = wl_resource_create(c, &zwp_relative_pointer_v1_interface, 1, id);
+    wl_resource_set_implementation(relative, &moves, NULL, unmoved);
+}
+static const struct zwp_relative_pointer_manager_v1_interface mover = { .destroy = destroy, .get_relative_pointer = get_relative };
+
 static void bind(struct wl_client *c, void *what, uint32_t version, uint32_t id) {
     const struct wl_interface *i = what;
     struct wl_resource *r = wl_resource_create(c, i, version, id);
     const void *with = i == &wl_compositor_interface ? (void *)&compositor : i == &xdg_wm_base_interface ? (void *)&wm
-        : i == &wl_data_device_manager_interface ? (void *)&manager : i == &wl_seat_interface ? (void *)&seat : i == &zxdg_decoration_manager_v1_interface ? (void *)&decorations : (void *)&shaper;
+        : i == &wl_data_device_manager_interface ? (void *)&manager : i == &wl_seat_interface ? (void *)&seat : i == &zxdg_decoration_manager_v1_interface ? (void *)&decorations
+        : i == &zwp_pointer_constraints_v1_interface ? (void *)&constraints : i == &zwp_relative_pointer_manager_v1_interface ? (void *)&mover : (void *)&shaper;
     wl_resource_set_implementation(r, with, NULL, NULL);
     if (i == &wl_seat_interface) wl_seat_send_capabilities(r, 3);
 }
@@ -247,12 +288,15 @@ int main(int argc, char **argv) {
     if (atoi(argv[5]) == 0) {
         wl_global_create(display, &zxdg_decoration_manager_v1_interface, 1, (void *)&zxdg_decoration_manager_v1_interface, bind);
         wl_global_create(display, &wp_cursor_shape_manager_v1_interface, 1, (void *)&wp_cursor_shape_manager_v1_interface, bind);
+        wl_global_create(display, &zwp_pointer_constraints_v1_interface, 1, (void *)&zwp_pointer_constraints_v1_interface, bind);
+        wl_global_create(display, &zwp_relative_pointer_manager_v1_interface, 1, (void *)&zwp_relative_pointer_manager_v1_interface, bind);
     }
     wl_display_add_client_created_listener(display, &coming);
     wl_event_source_timer_update(wl_event_loop_add_timer(wl_display_get_event_loop(display), late, NULL), 15000);
     wl_display_run(display);
     printf("commits %d frames %d acks %d resized %d pongs %d shapes %d cursors %d\n", commits, frames, acks, resized > 0, pongs, shapes > 0, cursors > 0);
     printf("copied \"%s\" as %d types by serial %u, pasted %d bytes\n", got, types, by, taken);
+    printf("held %d left %d full %d back %d\n", holds, held != NULL, full, back);
     wl_display_destroy(display);
     return 0;
 }

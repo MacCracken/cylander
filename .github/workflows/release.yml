@@ -75,6 +75,7 @@ jobs:
           TAG="${GITHUB_REF_NAME#v}"
           git archive --format=tar.gz --prefix="cylander-${TAG}/" -o "cylander-${TAG}-src.tar.gz" HEAD
           cp dist/cylander.cyr "cylander-${TAG}.cyr"
+          cp dist/cylander-gpu.cyr "cylander-gpu-${TAG}.cyr"
           sha256sum cylander-*.tar.gz cylander-*.cyr > SHA256SUMS
 
       - uses: actions/upload-artifact@v4

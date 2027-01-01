@@ -1,7 +1,7 @@
 # wayland.tcyr — the window on Wayland, against the desktop of desk.cyr.
 include "tests/desk.cyr"
+include "tests/events.cyr"
 
-fn w(field) { return load64(T_WIN + field); }
 fn fill(px, color) {
     var i = 0;
     while (i < cyl_width(T_WIN) * cyl_height(T_WIN)) { store32(px + 4 * i, color); i = i + 1; }
@@ -125,154 +125,6 @@ fn t_kept_pixels() {
     return 0;
 }
 
-fn t_keys() {
-    var ev[72];
-    desk_prepare();
-    desk_open(100, 100, 0, 0, 0);
-    var kbd = w(_CW_KEYBOARD);
-    desk_says3(kbd, 1, 5, w(_CW_SURFACE), 0);                                  # enter, with no key held
-    assert_eq(next(&ev), CYL_EV_FOCUS, "the keyboard comes");
-    assert_eq(cyl_event_value(&ev), 1, "here");
-    assert_eq(cyl_focused(T_WIN), 1, "and that can be asked");
-    var mods: i64[5];
-    mods[0] = 6; mods[1] = 5; mods[2] = 0; mods[3] = 0; mods[4] = 0;           # Shift and Control
-    desk_says(kbd, 4, &mods, 5);
-    desk_says4(kbd, 3, 7, 1000, 30, 1);                                        # KEY_A
-    assert_eq(next(&ev), CYL_EV_KEY, "a key");
-    assert_eq(cyl_event_code(&ev), 30, "by Linux's number");
-    assert_eq(cyl_event_usage(&ev), 4, "and by that of USB");
-    assert_eq(cyl_event_value(&ev), 1, "pressed");
-    assert_eq(cyl_event_mods(&ev), CYL_SHIFT | CYL_CTRL, "with what is held");
-    # The desktop said 40 a second after 300 ms.
-    var at = clock_now_ms();
-    assert_eq(next(&ev), CYL_EV_KEY, "held, it repeats");
-    assert_eq(cyl_event_value(&ev), 2, "as a repeat");
-    assert(clock_now_ms() - at >= 280, "not before its time");
-    next(&ev);
-    assert_eq(cyl_event_value(&ev), 2, "and again");
-    desk_says4(kbd, 3, 8, 1400, 30, 0);
-    var repeats = 0;
-    while (next(&ev) == CYL_EV_KEY && cyl_event_value(&ev) == 2) { repeats = repeats + 1; }
-    assert_eq(cyl_event_value(&ev), 0, "let go");
-    assert_eq(cyl_due(T_WIN), 0 - 1, "nothing more is due");
-    # Shift alone does not repeat, and leaving ends what does.
-    desk_says4(kbd, 3, 9, 1500, 42, 1);
-    next(&ev);
-    assert_eq(cyl_event_usage(&ev), 0xE1, "Shift is a key too");
-    assert_eq(cyl_due(T_WIN), 0 - 1, "that does not repeat");
-    desk_says4(kbd, 3, 10, 1600, 31, 1);
-    next(&ev);
-    assert(cyl_due(T_WIN) >= 0, "another does");
-    desk_says2(kbd, 2, 11, w(_CW_SURFACE));                                    # leave
-    assert_eq(next(&ev), CYL_EV_FOCUS, "the keyboard goes");
-    assert_eq(cyl_event_value(&ev), 0, "away");
-    assert_eq(cyl_due(T_WIN), 0 - 1, "and nothing is held");
-    assert_eq(cyl_mods(T_WIN), 0, "no modifier either");
-    desk_stop();
-
-    desk_prepare();
-    desk_open(100, 100, 0, 0, CYL_NO_REPEAT);
-    desk_says4(w(_CW_KEYBOARD), 3, 7, 1000, 30, 1);
-    next(&ev);
-    assert_eq(cyl_due(T_WIN), 0 - 1, "a program that wants no repeats has none");
-    desk_stop();
-    return 0;
-}
-
-fn t_pointer() {
-    var ev[72];
-    desk_prepare();
-    desk_open(100, 100, 0, 0, 0);
-    var p = w(_CW_POINTER);
-    desk_says4(p, 0, 21, w(_CW_SURFACE), 10 * 256 + 128, 20 * 256);            # enter at 10.5, 20
-    assert_eq(next(&ev), CYL_EV_POINTER, "the pointer comes");
-    assert_eq(cyl_event_x(&ev), 10, "at its place");
-    assert(seen(D_SHAPE, 1), "with a cursor");
-    assert_eq(load64(S + D_SHAPE), 1, "the arrow");
-    cyl_set_cursor(T_WIN, CYL_CURSOR_TEXT);
-    assert(seen(D_SHAPE, 9), "or the one for text");
-    cyl_set_cursor(T_WIN, CYL_CURSOR_NONE);
-    assert(seen(D_CURSORS, 1), "or none");
-    assert_eq(load64(S + D_ARROW), 0, "which is no surface");
-    # Three motions in a row are one, and a button is after them.
-    var together[128];
-    var i = 0;
-    while (i < 3) {
-        store32(&together + 20 * i, p);
-        store32(&together + 20 * i + 4, (20 << 16) | 2);
-        store32(&together + 20 * i + 8, 0);
-        store32(&together + 20 * i + 12, (30 + i) * 256);
-        store32(&together + 20 * i + 16, 40 * 256);
-        i = i + 1;
-    }
-    store32(&together + 60, p);
-    store32(&together + 64, (24 << 16) | 3);
-    store32(&together + 68, 22); store32(&together + 72, 0); store32(&together + 76, 0x111); store32(&together + 80, 1);
-    file_write(T_PIPE, &together, 84);
-    assert_eq(next(&ev), CYL_EV_MOTION, "a motion");
-    assert_eq(cyl_event_x(&ev), 32, "the last of three");
-    assert_eq(next(&ev), CYL_EV_BUTTON, "then the button");
-    assert_eq(cyl_event_code(&ev), 2, "the right one");
-    assert_eq(cyl_event_x(&ev), 32, "where the pointer is");
-    # Held and drawn out of the window to the left
-    desk_says3(p, 2, 0, 0xFFFFFB00, 40 * 256);
-    next(&ev);
-    assert_eq(cyl_event_x(&ev), 0 - 5, "a place outside has a sign");
-    desk_says4(p, 3, 23, 0, 0x111, 0);
-    next(&ev);
-    assert_eq(cyl_event_value(&ev), 0, "the release");
-
-    # The wheel. Seat 8 counts in 120ths: one detent down, of 15 pixels.
-    desk_says1(p, 6, 0);
-    desk_says2(p, 9, 0, 120);
-    desk_says3(p, 4, 0, 0, 15 * 256);
-    desk_says(p, 5, 0, 0);
-    assert_eq(next(&ev), CYL_EV_WHEEL, "the wheel");
-    assert_eq(cyl_event_value(&ev), 0 - 120, "a detent towards the user");
-    assert_eq(cyl_event_px(&ev), 0 - 15 * 256, "and how far that is");
-    assert_eq(cyl_event_code(&ev), 0, "from a wheel");
-    # A finger, a pixel and a half up: no detents, and the source said after the distance, as Hyprland does
-    desk_says3(p, 4, 0, 0, 0xFFFFFE80);
-    desk_says1(p, 6, 1);
-    desk_says(p, 5, 0, 0);
-    next(&ev);
-    assert_eq(cyl_event_px(&ev), 384, "a pixel and a half");
-    assert_eq(cyl_event_value(&ev), 12, "a tenth of a detent");
-    assert_eq(cyl_event_code(&ev), 1, "from a finger");
-    # Sideways
-    desk_says3(p, 4, 0, 1, 15 * 256);
-    desk_says(p, 5, 0, 0);
-    assert_eq(next(&ev), CYL_EV_WHEEL_H, "sideways");
-    assert_eq(cyl_event_value(&ev), 0 - 120, "to the right");
-    desk_says2(p, 1, 24, w(_CW_SURFACE));
-    assert_eq(next(&ev), CYL_EV_POINTER, "the pointer goes");
-    # The mouse is unplugged and plugged in again.
-    desk_says1(w(_CW_SEAT), 0, 2);
-    desk_says1(w(_CW_SEAT), 0, 3);
-    desk_says1(w(_CW_TOP), 1, 0);
-    next(&ev);
-    assert(w(_CW_POINTER) != 0, "there is a pointer again");
-    desk_stop();
-
-    # An old seat and no cursors by name: an arrow of our own, and a wheel without frames.
-    desk_prepare();
-    store64(S + D_SEAT_V, 3);
-    store64(S + D_NO_SHAPES, 1);
-    store64(S + D_NO_DECOR, 1);
-    desk_open(100, 100, 0, 0, 0);
-    p = w(_CW_POINTER);
-    desk_says4(p, 0, 21, w(_CW_SURFACE), 0, 0);
-    next(&ev);
-    assert(seen(D_CURSORS, 1), "a cursor");
-    assert_eq(load64(S + D_ARROW), 1, "drawn here");
-    desk_says3(p, 4, 0, 0, 30 * 256);
-    assert_eq(next(&ev), CYL_EV_WHEEL, "the wheel");
-    assert_eq(cyl_event_value(&ev), 0 - 240, "two detents");
-    assert_eq(cyl_due(T_WIN), 0 - 1, "nothing due");
-    desk_stop();
-    return 0;
-}
-
 fn t_sizes() {
     var ev[72];
     desk_prepare();
@@ -283,8 +135,8 @@ fn t_sizes() {
     assert_eq(cyl_next(T_WIN, &ev), 0, "which is no event");
     show(1);
     # An edge that is dragged: many sizes, one event, and nothing changes until the program says so.
-    desk_says3(w(_CW_TOP), 0, 500, 400, 0); desk_says1(w(_CW_XDG), 0, 78);
-    desk_says3(w(_CW_TOP), 0, 510, 410, 0); desk_says1(w(_CW_XDG), 0, 79);
+    desk_says3(on(_CW_TOP), 0, 500, 400, 0); desk_says1(on(_CW_XDG), 0, 78);
+    desk_says3(on(_CW_TOP), 0, 510, 410, 0); desk_says1(on(_CW_XDG), 0, 79);
     seen(D_COMMITS, 1);
     var until = clock_now_ms() + 300;
     var asked = 0;
@@ -309,13 +161,13 @@ fn t_sizes() {
     assert_eq(load64(S + D_PIXEL2), 0x777777, "to its last pixel");
     assert_eq(load64(S + D_BUFFERS), 2, "the old buffers are gone");
     # Smaller than the least size, and sizes that no window has
-    desk_says3(w(_CW_TOP), 0, 50, 0, 0);
+    desk_says3(on(_CW_TOP), 0, 50, 0, 0);
     assert_eq(next(&ev), CYL_EV_RESIZE, "a small one");
     assert_eq(cyl_event_x(&ev), 120, "is no less than the least");
     assert_eq(cyl_event_y(&ev), 410, "and a side that is left to us stays");
-    desk_says3(w(_CW_TOP), 0, 0x7FFFFFFF, 5, 0);
-    desk_says3(w(_CW_TOP), 0, 0xFFFFFFFF, 5, 0);
-    desk_says(w(_CW_TOP), 1, 0, 0);
+    desk_says3(on(_CW_TOP), 0, 0x7FFFFFFF, 5, 0);
+    desk_says3(on(_CW_TOP), 0, 0xFFFFFFFF, 5, 0);
+    desk_says(on(_CW_TOP), 1, 0, 0);
     assert_eq(next(&ev), CYL_EV_CLOSE, "an impossible one is passed over, and a close is told");
     # A hundred sizes keep nothing.
     var used = alloc_used();
@@ -328,7 +180,7 @@ fn t_sizes() {
         i = i + 1;
     }
     assert_eq(alloc_used() - used, 0, "sizes cost the heap nothing");
-    desk_says1(w(_CW_WM), 0, 4711);
+    desk_says1(on(_CW_WM), 0, 4711);
     var tries = 0;
     while (load64(S + D_PONG) != 4711 && tries < 200) { cyl_next(T_WIN, &ev); cyl_wait(T_WIN, 5); tries = tries + 1; }
     assert_eq(load64(S + D_PONG), 4711, "a ping is answered");
@@ -350,7 +202,7 @@ fn t_desktops_that_fail() {
     # One that goes away is told, once what it said was handed out.
     desk_prepare();
     desk_open(10, 10, 0, 0, 0);
-    desk_says4(w(_CW_KEYBOARD), 3, 7, 1000, 30, 1);
+    desk_says4(on(_CW_KEYBOARD), 3, 7, 1000, 30, 1);
     sleep_ms(40);
     sys_kill(T_PID, 9);
     sys_waitpid(T_PID, &st, 0);
@@ -411,6 +263,9 @@ fn t_noise() {
         var i = 0;
         var fields = _CW_REGISTRY;
         while (fields <= _CW_POINTER) { store64(win + fields, 2 + i); fields = fields + 8; i = i + 1; }
+        store64(win + _CW_TURN, 2 + i);
+        store64(win + _CW_HOLD, 3 + i);
+        store64(win + _CW_LOCKED, 1);
         store64(win + _CW_SEAT_V, random(10));
         store64(win + _CW_COMPOSITOR_V, random(6));
         var n = 0;
@@ -438,13 +293,6 @@ fn t_noise() {
     return 0;
 }
 
-# How many descriptors the program has open.
-fn open_fds() {
-    var n = 0;
-    var i = 0;
-    while (i < 256) { if (syscall(SYS_FCNTL, i, 1, 0) >= 0) { n = n + 1; } i = i + 1; }
-    return n;
-}
 fn t_nothing_left_open() {
     var before = open_fds();
     var i = 0;
@@ -455,7 +303,7 @@ fn t_nothing_left_open() {
         show(1);
         cyl__ask(T_WIN, 50, 50);
         cyl_resize(T_WIN);
-        desk_says4(w(_CW_POINTER), 0, 21, w(_CW_SURFACE), 0, 0);
+        desk_says4(on(_CW_POINTER), 0, 21, on(_CW_SURFACE), 0, 0);
         var ev[72];
         next(&ev);
         desk_stop();
@@ -567,6 +415,8 @@ fn main() {
     t_kept_pixels();
     t_keys();
     t_pointer();
+    t_hold();
+    t_fullscreen();
     t_sizes();
     t_desktops_that_fail();
     t_nothing_left_open();

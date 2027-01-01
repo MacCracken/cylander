@@ -1,4 +1,5 @@
 # lib.cyr — the includes, for this repository's own programs and tests. A consumer takes dist/cylander.cyr.
+# src/gpu.cyr is not among them: it is a bundle of its own, dist/cylander-gpu.cyr, behind this one.
 include "src/event.cyr"
 include "src/keys.cyr"
 include "src/window.cyr"

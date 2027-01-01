@@ -48,6 +48,8 @@ fn cyl__end_with(win, at, fd): i64 {
     if (load64(win + _CW_GONE) == 1) { return 0; }
     var out = load64(win + _CW_OUT);
     store32(out + 4, (at << 16) | (load32(out + 4) & 0xFFFF));
+    var via = load64(win + _CW_VIA);
+    if (via != 0) { return fncall3(load64(via + _CV_SEND), win, at, fd); }
     var done = 0;
     while (done < at) {
         var iov: i64[2];

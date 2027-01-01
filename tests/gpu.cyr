@@ -1,0 +1,365 @@
+object;
+# gpu.cyr — the window for the graphics card, through libwayland itself, against the desktop of desk.cyr. scripts/gpu.sh
+# puts it together with tests/libwayland/start.c, which also plays the graphics library.
+include "tests/desk.cyr"
+include "src/gpu.cyr"
+include "tests/events.cyr"
+include "tests/copying.cyr"
+
+# What start.c has for us
+enum StartHas {
+    H_CARD = 0; H_SHOW = 8; H_WAIT = 16; H_THREAD = 24; H_END = 32; H_FACES = 40; H_ID = 48; H_HUSH = 56; H_USED = 64;
+}
+var H = 0;
+fn has(what) { return load64(H + what); }
+
+# The desktop's number for an object that the window knows by its own.
+fn number(win, id) {
+    var proxy = cyl__gpu_proxy(load64(win + _CW_VIA), id);
+    if (proxy == 0) { return 0; }
+    return fncall1(has(H_ID), proxy) & 0xFFFFFFFF;
+}
+
+fn t_faces() {
+    assert_eq(cyl__gpu_library(), 1, "libwayland is found in the process");
+    assert_eq(fncall2(has(H_FACES), cyl__gpu_fn(_CL_FACES), _CYL_GPU_FACES), 0, "its interfaces are those of the XML");
+    assert_eq(load32(cyl__gpu_named(cyl__gpu_fn(_CL_FACES), _CYL_GPU_FACES, "xdg_toplevel") + 12), 14, "14 requests");
+    assert(cyl__gpu_face("wl_seat") != 0, "and its own are found by their names");
+    assert_eq(cyl__gpu_face("wl_nonsense"), 0, "and no others");
+    return 0;
+}
+
+fn t_open() {
+    desk_prepare();
+    assert(desk_open(300, 200, 120, 80, 0) != 0, "a window");
+    assert_eq(cyl_error(), CYL_OK, "and no error");
+    assert_eq(cyl_on(T_WIN), CYL_WAYLAND, "on Wayland");
+    assert_eq(cyl_has(T_WIN, CYL_HAS_TITLE), 1, "which has titles");
+    assert_eq(cyl_width(T_WIN), 300, "as wide as asked for, when the desktop leaves it to us");
+    assert_streq(S + D_TITLE, "A title", "the title");
+    assert_streq(S + D_APP, "an.app", "the program's name");
+    assert_eq(load64(S + D_MIN_W), 120, "the least width");
+    assert_eq(load64(S + D_MODE), 2, "a frame drawn by the desktop");
+    assert_eq(load64(S + D_ACK), 77, "the first size was answered");
+    assert_eq(load64(S + D_BUFFERS), 0, "no buffers of ours");
+    assert(w(_CW_SEAT_V) <= cyl__gpu_knows("wl_seat"), "nothing is asked for that this libwayland does not know");
+    assert_eq(cyl__gpu_knows("wl_nonsense"), 0, "as it does not know this");
+    assert(cyl_gpu_display(T_WIN) != 0, "a display for the graphics library");
+    assert(cyl_gpu_surface(T_WIN) != 0, "and a surface");
+    assert_eq(cyl_pixels(T_WIN), 0, "but no pixels");
+    assert_eq(cyl_error(), CYL_ERR_NO_PIXELS, "which is said");
+    _cyl_error = 0;
+    assert_eq(cyl_present(T_WIN), 0 - 1, "nor is there anything to show");
+    assert_eq(cyl_error(), CYL_ERR_NO_PIXELS, "which is said as well");
+    assert(strlen(cyl_error_text()) > 20, "in words");
+    assert_eq(cyl_shown(T_WIN), 1, "and nothing to wait for");
+    cyl_set_title(T_WIN, "Another");
+    var tries = 0;
+    while (streq(S + D_TITLE, "Another") == 0 && tries < 500) { sleep_ms(1); tries = tries + 1; }
+    assert_streq(S + D_TITLE, "Another", "another title");
+    # The graphics library draws.
+    var card = fncall2(has(H_CARD), cyl_gpu_display(T_WIN), cyl_gpu_surface(T_WIN));
+    assert(card != 0, "the graphics library takes them");
+    assert_eq(fncall4(has(H_SHOW), card, 300, 200, 0x123456), 1, "and shows a picture");
+    assert_eq(fncall1(has(H_WAIT), card), 1, "that is seen");
+    assert_eq(load64(S + D_PIXEL), 0x123456, "as it was drawn");
+    assert_eq(load64(S + D_W), 300, "in its width");
+    fncall1(has(H_END), card);
+    desk_stop();
+    # A window of the other kind has neither, and both can be there at once.
+    var gpu = T_OPENS;
+    desk_prepare();
+    desk_open(30, 20, 0, 0, 0);
+    var one = T_WIN;
+    var pipe = T_PIPE;
+    var pid = T_PID;
+    T_OPENS = 0;
+    desk_open(31, 21, 0, 0, 0);
+    assert_eq(cyl_gpu_display(T_WIN) + cyl_gpu_surface(T_WIN), 0, "a window with pixels has no such addresses");
+    assert(cyl_pixels(T_WIN) != 0, "but pixels");
+    assert_eq(cyl_gpu_display(0), 0, "nor has no window");
+    assert(cyl_gpu_display(one) != 0, "and the other one has them still");
+    # The second desktop first: it has the ends of the first one's connection too, from when it was forked.
+    desk_stop();
+    T_WIN = one;
+    T_PIPE = pipe;
+    T_PID = pid;
+    desk_stop();
+    T_OPENS = gpu;
+    return 0;
+}
+
+fn t_sizes() {
+    var ev[72];
+    desk_prepare();
+    store64(S + D_CONFIG_W, 640);
+    store64(S + D_CONFIG_H, 480);
+    desk_open(300, 200, 120, 80, 0);
+    assert_eq(cyl_width(T_WIN), 640, "the desktop's size, when it has one");
+    var used = alloc_used();
+    desk_says3(on(_CW_TOP), 0, 500, 400, 0);
+    desk_says1(on(_CW_XDG), 0, 78);
+    assert_eq(next(&ev), CYL_EV_RESIZE, "a new size");
+    assert_eq(cyl_event_x(&ev), 500, "so wide");
+    assert(seen(D_ACK, 78), "is answered");
+    assert_eq(cyl_width(T_WIN), 640, "and not taken by itself");
+    assert_eq(cyl_resize(T_WIN), 0, "but when asked");
+    assert_eq(cyl_width(T_WIN), 500, "it is");
+    assert_eq(cyl_height(T_WIN), 400, "both ways");
+    desk_says3(on(_CW_TOP), 0, 50, 0, 0);
+    next(&ev);
+    assert_eq(cyl_event_x(&ev), 120, "a small one is no less than the least");
+    desk_says(on(_CW_TOP), 1, 0, 0);
+    assert_eq(next(&ev), CYL_EV_CLOSE, "a close is told");
+    desk_says1(on(_CW_WM), 0, 4711);
+    next(&ev);
+    assert_eq(load64(S + D_PONG), 4711, "a ping is answered");
+    assert_eq(alloc_used() - used, 0, "and none of it costs the heap anything");
+    desk_stop();
+    return 0;
+}
+
+# The graphics library waits for the screen and reads the connection: what was ours in it is not lost, and not late.
+fn t_read_by_others() {
+    var ev[72];
+    desk_prepare();
+    store64(S + D_NO_FRAMES, 0);
+    desk_open(64, 64, 0, 0, CYL_NO_REPEAT);
+    var card = fncall2(has(H_CARD), cyl_gpu_display(T_WIN), cyl_gpu_surface(T_WIN));
+    var kbd = on(_CW_KEYBOARD);
+    var i = 0;
+    while (i < 50) {
+        desk_says4(kbd, 3, i, 1000, 30 + (i & 1), 1);
+        sleep_ms(3);
+        fncall4(has(H_SHOW), card, 64, 64, i);
+        fncall1(has(H_WAIT), card);
+        i = i + 1;
+    }
+    assert_eq(cyl_due(T_WIN), 0, "others have read what is ours");
+    var at = clock_now_ms();
+    assert_eq(cyl_wait(T_WIN, 1000), 1, "it is not waited for");
+    assert_lt(clock_now_ms() - at, 500, "at all");
+    i = 0;
+    var wrong = 0;
+    while (cyl_next(T_WIN, &ev) == 1) {
+        if (cyl_event_kind(&ev) != CYL_EV_KEY || cyl_event_code(&ev) != 30 + (i & 1)) { wrong = wrong + 1; }
+        i = i + 1;
+    }
+    assert_eq(i, 50, "every key");
+    assert_eq(wrong, 0, "in its order");
+    assert_eq(cyl_due(T_WIN), 0 - 1, "and then there is nothing");
+    # More than the queue has room for, while the program was busy with drawing
+    i = 0;
+    while (i < 3000) {
+        desk_says4(kbd, 3, i, 1000, 30 + (i & 1), 1);
+        if (i % 50 == 49) { sleep_ms(1); fncall4(has(H_SHOW), card, 8, 8, i); fncall1(has(H_WAIT), card); }
+        i = i + 1;
+    }
+    i = 0;
+    while (next(&ev) == CYL_EV_KEY) {
+        if (cyl_event_code(&ev) != 30 + (i & 1)) { wrong = wrong + 1; }
+        i = i + 1;
+        if (i == 3000) { break; }
+    }
+    assert_eq(i, 3000, "every one of many");
+    assert_eq(wrong, 0, "in order too");
+    fncall1(has(H_END), card);
+    desk_stop();
+    return 0;
+}
+
+# The same from a thread: whoever reads, the program that waits wakes up.
+fn t_read_by_a_thread() {
+    var ev[72];
+    desk_prepare();
+    desk_open(64, 64, 0, 0, CYL_NO_REPEAT);
+    var card = fncall2(has(H_CARD), cyl_gpu_display(T_WIN), cyl_gpu_surface(T_WIN));
+    var kbd = on(_CW_KEYBOARD);
+    while (cyl_next(T_WIN, &ev) == 1) { }
+    assert_eq(fncall1(has(H_THREAD), card), 1, "a thread that reads too");
+    var i = 0;
+    var late = 0;
+    var came = 0;
+    while (i < 1000) {
+        desk_says4(kbd, 3, i, 1000, 30 + (i & 1), 1);
+        var at = clock_now_ms();
+        var r = 0;
+        while (r == 0 && clock_now_ms() - at < 3000) {
+            cyl_wait(T_WIN, 1000);
+            r = cyl_next(T_WIN, &ev);
+        }
+        if (clock_now_ms() - at > 500) { late = late + 1; }
+        if (r == 1 && cyl_event_code(&ev) == 30 + (i & 1)) { came = came + 1; }
+        i = i + 1;
+    }
+    assert_eq(came, 1000, "a thousand keys, one after the other");
+    assert_eq(late, 0, "none of them late");
+    fncall1(has(H_END), card);
+    desk_stop();
+    return 0;
+}
+
+fn t_desktops_that_fail() {
+    var ev[72];
+    var st[8];
+    fncall1(has(H_HUSH), 1);
+    desk_prepare();
+    store64(S + D_NO_SHM, 1);
+    assert_eq(desk_open(10, 10, 0, 0, 0), 0, "a desktop without what every one has");
+    assert_eq(cyl_error(), CYL_ERR_REFUSED, "gives no window");
+    sys_close(T_PIPE);
+    sys_waitpid(T_PID, &st, 0);
+    desk_prepare();
+    assert_eq(desk_open(0, 10, 0, 0, 0), 0, "nor is there one without a width");
+    assert_eq(cyl_error(), CYL_ERR_ARGUMENT, "and why");
+    sys_close(T_PIPE);
+    sys_waitpid(T_PID, &st, 0);
+    # One that goes away is told, once what it said was handed out.
+    desk_prepare();
+    desk_open(10, 10, 0, 0, 0);
+    desk_says4(on(_CW_KEYBOARD), 3, 7, 1000, 30, 1);
+    sleep_ms(40);
+    sys_kill(T_PID, 9);
+    sys_waitpid(T_PID, &st, 0);
+    assert_eq(next(&ev), CYL_EV_KEY, "its last words");
+    var r = next(&ev);
+    while (r == CYL_EV_KEY) { r = next(&ev); }
+    assert_eq(r, 0 - 1, "then it is gone");
+    assert_eq(cyl_gone(T_WIN), 1, "which can be asked");
+    assert_eq(cyl_wait(T_WIN, 0 - 1), 1, "and is not waited for");
+    assert_eq(cyl_resize(T_WIN), 0 - 1, "nor sized");
+    cyl_set_title(T_WIN, "to nobody");
+    cyl_close(T_WIN);
+    sys_close(T_PIPE);
+    # One that hangs does not hang the program, and libwayland does not end it: once the connection is full, it is lost.
+    desk_prepare();
+    desk_open(10, 10, 0, 0, 0);
+    CYL_SEND_WAIT_MS = 50;
+    store64(S + D_DEAF, 1);
+    sleep_ms(40);
+    var i = 0;
+    var at = clock_now_ms();
+    while (cyl_gone(T_WIN) == 0 && i < 100000) { cyl_set_title(T_WIN, "again and again and again"); i = i + 1; }
+    assert_eq(cyl_gone(T_WIN), 1, "it is given up");
+    assert_lt(clock_now_ms() - at, 5000, "soon");
+    CYL_SEND_WAIT_MS = 2000;
+    sys_kill(T_PID, 9);
+    sys_waitpid(T_PID, &st, 0);
+    cyl_close(T_WIN);
+    sys_close(T_PIPE);
+    fncall1(has(H_HUSH), 0);
+    return 0;
+}
+
+# Every event there is, with any numbers in it, to every object that the window has: what libwayland lets through as
+# right is not always sense.
+var g_seed = 0x5EED;
+fn random(n) {
+    g_seed = g_seed ^ (g_seed << 13);
+    g_seed = g_seed ^ (g_seed >> 7);
+    g_seed = g_seed ^ (g_seed << 17);
+    return (g_seed >> 1) % n;
+}
+fn t_noise() {
+    var ev[72];
+    desk_prepare();
+    desk_open(100, 100, 0, 0, CYL_CLIPBOARD);
+    cyl_hold_pointer(T_WIN, 1);
+    var said = 0;
+    var got = 0;
+    var i = 0;
+    while (i < 20000) {
+        var id = 2 + random(30);
+        var via = load64(T_WIN + _CW_VIA);
+        var m[300];
+        i = i + 1;
+        if (cyl__gpu_proxy(via, id) == 0) { continue; }
+        var face = load64(via + _CG_FACE + 8 * id);
+        if (load32(face + 24) == 0 || streq(load64(face), "wl_callback") == 1) { continue; }
+        var op = random(load32(face + 24));
+        var sign = load64(load64(face + 32) + 24 * op + 8);
+        var n = 8;
+        var right = 1;
+        while (load8(sign) != 0) {
+            var c = load8(sign);
+            sign = sign + 1;
+            if (c == 104 || c == 110) { right = 0; }               # a descriptor, and an object of the desktop's
+            if (c == 63 || (c >= 48 && c <= 57)) { continue; }
+            var v = random(0x100000000) >> random(32);
+            if (c == 111) { v = number(T_WIN, 2 + random(20)) * (random(2)); }
+            if (c == 115) { v = random(60) + 1; }
+            if (c == 97) { v = random(40); }
+            store32(&m + n, v);
+            n = n + 4;
+            if (c == 115 || c == 97) {
+                memset(&m + n, 65 + random(20), v + 8);
+                if (c == 115) { store8(&m + n + v - 1, 0); }
+                n = n + cyl__pad(v);
+            }
+        }
+        # An object of the wrong kind, or one that there is not, ends the connection, and that is libwayland's to do.
+        sign = load64(load64(face + 32) + 24 * op + 8);
+        while (load8(sign) != 0) { if (load8(sign) == 111) { right = 0; } sign = sign + 1; }
+        if (right == 0) { continue; }
+        store32(&m, number(T_WIN, id));
+        store32(&m + 4, (n << 16) | op);
+        file_write(T_PIPE, &m, n);
+        said = said + 1;
+        if (said % 8 == 0) {
+            cyl_wait(T_WIN, 2);
+            while (cyl_next(T_WIN, &ev) == 1) { got = got + 1; }
+        }
+    }
+    assert(said > 5000, "much was said");
+    assert(got > 100, "and something came of it");
+    assert_eq(cyl_gone(T_WIN), 0, "it lives");
+    desk_stop();
+    return 0;
+}
+
+fn t_nothing_left() {
+    var before = open_fds();
+    var used = 0;
+    var i = 0;
+    while (i < 6) {
+        if (i == 2) { used = fncall0(has(H_USED)); }
+        desk_prepare();
+        store64(S + D_NO_SHAPES, i & 1);
+        desk_open(100, 100, 0, 0, CYL_CLIPBOARD);
+        var ev[72];
+        desk_says4(on(_CW_POINTER), 0, 21, on(_CW_SURFACE), 0, 0);
+        next(&ev);
+        cyl_hold_pointer(T_WIN, 1);
+        cyl_copy(T_WIN, "x", 1);
+        desk_stop();
+        i = i + 1;
+    }
+    assert_eq(open_fds(), before, "no descriptor is left open");
+    # Four windows. One object that is forgotten is 80 bytes, and the C library itself is some bytes off now and then.
+    assert_lt(fncall0(has(H_USED)) - used, 200, "and nothing in libwayland");
+    return 0;
+}
+
+#must_use
+fn cyl_main(table): i64 {
+    H = table;
+    T_OPENS = &cyl_gpu_open_over;
+    T_NUMBER = &number;
+    g_text = alloc(70000);
+    t_faces();
+    t_open();
+    t_keys();
+    t_pointer();
+    t_hold();
+    t_fullscreen();
+    t_sizes();
+    t_read_by_others();
+    t_read_by_a_thread();
+    t_desktops_that_fail();
+    t_noise();
+    t_nothing_left();
+    t_copy_on_wayland();
+    t_paste_on_wayland();
+    t_bad_company();
+    return assert_summary() != 0;
+}

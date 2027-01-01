@@ -1,0 +1,38 @@
+object;
+# card.cyr — programs/demo.cyr once more, in a window for the graphics card, which start.c plays: scripts/interop.sh has
+# both of them before the same desktop and compares what they say.
+include "lib/args.cyr"
+include "src/lib.cyr"
+include "src/gpu.cyr"
+include "programs/hands.cyr"
+
+#must_use
+fn cyl_main(table): i64 {
+    args_init();
+    var frames = 0;
+    var a = argv(1);
+    while (load8(a) >= 48 && load8(a) <= 57) { frames = frames * 10 + load8(a) - 48; a = a + 1; }
+    var win = cyl_gpu_open("cylander", "cylander-demo", 480, 320, 200, 150, CYL_CLIPBOARD);
+    if (win == 0) { say("demo: "); say(cyl_error_text()); say("\n"); return 1; }
+    var card = fncall2(load64(table), cyl_gpu_display(win), cyl_gpu_surface(win));
+    var ev[72];
+    var shown = 0;
+    while (shown < frames) {
+        var r = cyl_next(win, &ev);
+        while (r == 1) {
+            if (on_event(win, &ev) == 1) { return 0; }
+            r = cyl_next(win, &ev);
+        }
+        if (r < 0) { say("demo: the desktop is gone\n"); return 1; }
+        # It waits for the picture before, as a graphics library does, and reads the connection while it does.
+        fncall4(load64(table + 8), card, cyl_width(win), cyl_height(win), 0x202830);
+        shown = shown + 1;
+    }
+    fncall1(load64(table + 16), card);
+    while (cyl_next(win, &ev) == 1) { on_event(win, &ev); }
+    say("demo: "); say_int(shown); say(" frames of ");
+    say_int(cyl_width(win)); say(" by "); say_int(cyl_height(win)); say("\n");
+    fncall1(load64(table + 32), card);
+    cyl_close(win);
+    return 0;
+}

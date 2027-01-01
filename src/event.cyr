@@ -28,6 +28,9 @@ enum CylEventKind {
     # The text that cyl_paste asked for is there: cyl_pasted, `value` bytes. 0.2.0
     CYL_EV_PASTE    = 10;
     CYL_EV_THEME    = 11;             # the desktop shows another theme now: cyl_theme. 0.3.0
+    # The mouse moved while it is held in the window (cyl_hold_pointer): by `x` to the right and by `y` down, in 1/256
+    # pixel and as the mouse itself says it, without the desktop's acceleration. Several in a row are added up. 0.5.0
+    CYL_EV_RELATIVE = 12;
 }
 
 enum CylMod {
@@ -74,5 +77,6 @@ fn cyl_event_name(kind): i64 {
     if (kind == CYL_EV_CLOSE)   { return "close"; }
     if (kind == CYL_EV_PASTE)   { return "paste"; }
     if (kind == CYL_EV_THEME)   { return "theme"; }
+    if (kind == CYL_EV_RELATIVE) { return "relative"; }
     return "";
 }

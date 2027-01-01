@@ -1,7 +1,11 @@
 # wayland.cyr — the window on a Wayland desktop.
 #
-# Requests and events are named by their numbers in wayland.xml, xdg-shell.xml, xdg-decoration-unstable-v1.xml and
-# cursor-shape-v1.xml, of wayland 1.26 and wayland-protocols 1.50.
+# Requests and events are named by their numbers in wayland.xml, xdg-shell.xml, xdg-decoration-unstable-v1.xml,
+# cursor-shape-v1.xml, pointer-constraints-unstable-v1.xml and relative-pointer-unstable-v1.xml, of wayland 1.26 and
+# wayland-protocols 1.50.
+#
+# All of this is said and heard in the wire's own words. A window for the graphics card has the same, and only its
+# messages go another way: see CylVia and src/gpu.cyr.
 #
 # ⛔ WHAT THE DESKTOP SENDS IS NOT TRUSTED. A message is taken only when it is whole, and an argument is read only
 # when the message is long enough to have it.
@@ -103,7 +107,8 @@ fn cyl__wayland_open(win, fd, title, app_id): i64 {
         store64(win + _CW_W, load64(win + _CW_ASK_W));
         store64(win + _CW_H, load64(win + _CW_ASK_H));
     }
-    if (cyl__wayland_buffers(win) == 0) { return CYL_ERR_MEMORY; }
+    # The graphics card brings its own.
+    if (load64(win + _CW_VIA) == 0) { if (cyl__wayland_buffers(win) == 0) { return CYL_ERR_MEMORY; } }
     # A desktop that did not get the buffer's descriptor says so now, and not at the first frame.
     if (cyl__wayland_round(win) == 0) { return CYL_ERR_REFUSED; }
     return CYL_OK;
@@ -121,6 +126,8 @@ fn cyl__wayland_round(win): i64 {
 # when the connection is lost.
 fn cyl__wayland_read(win, wait): i64 {
     if (load64(win + _CW_GONE) == 1) { return 0 - 1; }
+    var via = load64(win + _CW_VIA);
+    if (via != 0) { return fncall2(load64(via + _CV_READ), win, wait); }
     var had = load64(win + _CW_IN_N);
     var flags = _CYL_DONT_WAIT;
     if (wait == 1) { flags = 0; }
@@ -179,14 +186,51 @@ fn cyl__wayland_take(win, obj, op, a, n): i64 {
         return 0;
     }
     if (obj == load64(win + _CW_TOP)) {
-        if (op == 0 && n >= 8) { cyl__ask(win, cyl__int(a), cyl__int(a + 4)); }
+        if (op == 0 && n >= 8) { cyl__wayland_sized(win, a, n); }
         if (op == 1) { cyl__push(win, CYL_EV_CLOSE, 0, 0, 0, 0); }
         return 0;
     }
     if (obj == load64(win + _CW_SEAT)) { if (op == 0 && n >= 4) { cyl__wayland_seat(win, load32(a)); } return 0; }
     if (obj == load64(win + _CW_KEYBOARD)) { return cyl__wayland_keyboard(win, op, a, n); }
     if (obj == load64(win + _CW_POINTER)) { return cyl__wayland_pointer(win, op, a, n); }
+    if (obj == load64(win + _CW_TURN)) {
+        # relative_motion: time in two words, distance, and distance without acceleration. It comes for every motion
+        # over the window, and is of use only while the pointer is held.
+        if (op == 0 && n >= 24 && load64(win + _CW_LOCKED) == 1) {
+            cyl__turn(win, cyl__fixed(a + 16), cyl__fixed(a + 20));
+        }
+        return 0;
+    }
+    if (obj == load64(win + _CW_HOLD)) {  # locked, unlocked
+        if (op > 1) { return 0; }
+        store64(win + _CW_LOCKED, op == 0);
+        return cyl__wayland_cursor(win);
+    }
     return cyl__data_take(win, obj, op, a, n);
+}
+
+# xdg_toplevel.configure: width, height and an array of states, of which 2 is the full screen.
+fn cyl__wayland_sized(win, a, n): i64 {
+    var w = cyl__int(a);
+    var h = cyl__int(a + 4);
+    var full = 0;
+    var i = 12;
+    while (i + 4 <= n) {
+        if (i + 4 > 12 + load32(a + 8)) { break; }
+        if (load32(a + i) == 2) { full = 1; }
+        i = i + 4;
+    }
+    if (full == 1 && load64(win + _CW_FULL) == 0) {
+        store64(win + _CW_BACK_W, load64(win + _CW_W));
+        store64(win + _CW_BACK_H, load64(win + _CW_H));
+    }
+    # A desktop that leaves the size to us when the screen is given back means the one from before.
+    if (full == 0 && load64(win + _CW_FULL) == 1) {
+        if (w == 0) { w = load64(win + _CW_BACK_W); }
+        if (h == 0) { h = load64(win + _CW_BACK_H); }
+    }
+    store64(win + _CW_FULL, full);
+    return cyl__ask(win, w, h);
 }
 
 # Whether the text at `a`, of `n` bytes that are there, is `want`.
@@ -225,12 +269,22 @@ fn cyl__wayland_global(win, a, n): i64 {
     if (cyl__is_text(text, n - 4, "wp_cursor_shape_manager_v1") == 1) {
         cyl__wayland_bind(win, _CW_SHAPES, name, "wp_cursor_shape_manager_v1", has, 1);
     }
+    # These two only when they are asked for: most programs never do.
+    if (cyl__is_text(text, n - 4, "zwp_pointer_constraints_v1") == 1) { store64(win + _CW_HOLDER_NAME, name + 1); }
+    if (cyl__is_text(text, n - 4, "zwp_relative_pointer_manager_v1") == 1) {
+        store64(win + _CW_TURNER_NAME, name + 1);
+    }
     return 0;
 }
 
 # Binds global `name` to the field `at` of the window, unless there is one: of two seats the first. The version.
 fn cyl__wayland_bind(win, at, name, interface, has, known): i64 {
     if (has > known) { has = known; }
+    var via = load64(win + _CW_VIA);
+    if (via != 0) {
+        known = fncall1(load64(via + _CV_KNOWS), interface);
+        if (has > known) { has = known; }
+    }
     if (load64(win + at) != 0) { return has; }
     store64(win + at, cyl__id(win));
     var k = cyl__word(win, cyl__begin(win, load64(win + _CW_REGISTRY), 0), name);
@@ -258,8 +312,10 @@ fn cyl__wayland_seat(win, caps): i64 {
             store64(win + _CW_SHAPER, cyl__id(win));
             cyl__ask2(win, load64(win + _CW_SHAPES), 1, load64(win + _CW_SHAPER), load64(win + _CW_POINTER));
         }
+        cyl__wayland_hold(win);
     }
     if ((caps & 1) == 0 && load64(win + _CW_POINTER) != 0) {
+        cyl__wayland_let_go(win);
         if (load64(win + _CW_SHAPER) != 0) { cyl__ask0(win, load64(win + _CW_SHAPER), 0); }
         store64(win + _CW_SHAPER, 0);
         if (load64(win + _CW_SEAT_V) >= 3) { cyl__ask0(win, load64(win + _CW_POINTER), 1); }
@@ -374,6 +430,34 @@ fn cyl__wayland_wheel(win): i64 {
     return 0;
 }
 
+# ---- the pointer that is held ----
+
+# Holds the pointer if that is wanted, there is one, and the desktop can. Lasting: it is held again whenever the window
+# has the pointer back.
+fn cyl__wayland_hold(win): i64 {
+    if (load64(win + _CW_HOLD_WANTED) == 0 || load64(win + _CW_POINTER) == 0) { return 0; }
+    if (load64(win + _CW_HOLD) != 0) { return 0; }
+    if (load64(win + _CW_HOLDER_NAME) == 0 || load64(win + _CW_TURNER_NAME) == 0) { return 0; }
+    cyl__wayland_bind(win, _CW_TURNER, load64(win + _CW_TURNER_NAME) - 1, "zwp_relative_pointer_manager_v1", 1, 1);
+    cyl__wayland_bind(win, _CW_HOLDER, load64(win + _CW_HOLDER_NAME) - 1, "zwp_pointer_constraints_v1", 1, 1);
+    store64(win + _CW_TURN, cyl__id(win));
+    cyl__ask2(win, load64(win + _CW_TURNER), 1, load64(win + _CW_TURN), load64(win + _CW_POINTER));
+    store64(win + _CW_HOLD, cyl__id(win));
+    var k = cyl__word(win, cyl__begin(win, load64(win + _CW_HOLDER), 1), load64(win + _CW_HOLD));
+    k = cyl__word(win, cyl__word(win, k, load64(win + _CW_SURFACE)), load64(win + _CW_POINTER));
+    return cyl__end(win, cyl__word(win, cyl__word(win, k, 0), 2));             # lock_pointer: everywhere, persistent
+}
+fn cyl__wayland_let_go(win): i64 {
+    if (load64(win + _CW_HOLD) == 0) { return 0; }
+    cyl__ask0(win, load64(win + _CW_HOLD), 0);
+    cyl__ask0(win, load64(win + _CW_TURN), 0);
+    store64(win + _CW_HOLD, 0);
+    store64(win + _CW_TURN, 0);
+    if (load64(win + _CW_LOCKED) == 0) { return 0; }
+    store64(win + _CW_LOCKED, 0);
+    return cyl__wayland_cursor(win);
+}
+
 # ---- the cursor ----
 
 # Shows the cursor that is set, as an answer to the pointer's last entry. By name where the desktop has names; else an
@@ -381,6 +465,8 @@ fn cyl__wayland_wheel(win): i64 {
 fn cyl__wayland_cursor(win): i64 {
     if (load64(win + _CW_POINTER) == 0 || load64(win + _CW_INSIDE) == 0) { return 0; }
     var which = load64(win + _CW_CURSOR);
+    # One that stands still in the middle of a game is in its way.
+    if (load64(win + _CW_LOCKED) == 1) { which = CYL_CURSOR_NONE; }
     var serial = load64(win + _CW_ENTERED);
     if (which != CYL_CURSOR_NONE && load64(win + _CW_SHAPER) != 0) {
         var shape = 1;                                                         # default
@@ -529,7 +615,9 @@ fn cyl__wayland_close(win): i64 {
     cyl__clip_close(win);
     if (load64(win + _CW_MAP) != 0) { cyr_munmap(load64(win + _CW_MAP), load64(win + _CW_MAP_SIZE)); }
     store64(win + _CW_MAP, 0);
-    if (load64(win + _CW_FD) >= 0) { sys_close(load64(win + _CW_FD)); }
+    var via = load64(win + _CW_VIA);
+    if (via != 0) { fncall1(load64(via + _CV_CLOSE), win); }
+    elif (load64(win + _CW_FD) >= 0) { sys_close(load64(win + _CW_FD)); }
     store64(win + _CW_FD, 0 - 1);
     store64(win + _CW_GONE, 1);
     return 0;

@@ -12,6 +12,9 @@ enum CylErr {
     CYL_ERR_CONNECT     = 3;          # it is named, and does not answer
     CYL_ERR_REFUSED     = 4;          # it answered, and lacks something or ended the connection
     CYL_ERR_ARGUMENT    = 5;
+    # Of a window for the graphics card, src/gpu.cyr. 0.5.0
+    CYL_ERR_LIBRARY     = 6;          # there is no C library in this process, or no libwayland-client
+    CYL_ERR_NO_PIXELS   = 7;          # the card draws this window: cyl_pixels and cyl_present are not for it
 }
 
 enum CylDesktop {
@@ -57,6 +60,8 @@ enum CylHas {
     CYL_HAS_LEAVE  = 4;               # it is told when the pointer leaves
     CYL_HAS_CLIPBOARD = 6;            # there is one now. aethersafha says so with the keyboard, so not at once
     CYL_HAS_THEME = 7;                # it says which theme it shows, to a window opened with CYL_THEME
+    CYL_HAS_HOLD = 8;                 # cyl_hold_pointer: the pointer can be held in the window. 0.5.0
+    CYL_HAS_FULLSCREEN = 9;           # cyl_set_fullscreen does something. 0.5.0
     # The last frame stays when the program has ended, until the user closes it. ⛔ 0 on every desktop, so no program
     # has to say goodbye in it: Wayland takes a window away with its program, and aethersafha closes that of a program
     # that ended well. Up to 0.19.8 it did leave it there, with a mark, and the answer is 0 for that one as well.
@@ -67,8 +72,10 @@ enum CylHas {
 const CYL_SIDE_MAX = 16384;
 
 # The events that wait. A program's queue is filled only when it is empty, by one read of at most _CYL_READ bytes, and
-# no message shorter than 16 bytes makes more than two events, so it cannot run over.
+# no message shorter than 16 bytes makes more than two events, so it cannot run over. Where the graphics library reads
+# the connection too, any number may come at once: the queue then grows, to the second number at most.
 const _CYL_QUEUE = 1200;
+const _CYL_QUEUE_MOST = 38400;
 const _CYL_READ = 8192;
 const _CYL_SEND = 4200;
 
@@ -174,7 +181,34 @@ enum CylWindow {
     _CW_FDS = 856;                    # descriptors that came and were not taken yet, as 32-bit words, and how many
     _CW_FDS_N = 984;
     _CW_DOWN = 992;                   # one bit for each USB usage that is down
-    CYL_WINDOW_SIZE = 1024;
+    _CW_Q_ROOM = 1024;                # how many events the queue has room for
+    # Wayland: who carries the messages when it is not our own socket, a CylVia, or 0
+    _CW_VIA = 1032;
+    # The pointer that is held: what the desktop calls the two things for it, and 1 more, or 0 when it has none; both of
+    # them once they are bound; the objects for this pointer; whether the program wants it, and whether it is so
+    _CW_HOLDER_NAME = 1040;
+    _CW_TURNER_NAME = 1048;
+    _CW_HOLDER = 1056;
+    _CW_TURNER = 1064;
+    _CW_HOLD = 1072;
+    _CW_TURN = 1080;
+    _CW_HOLD_WANTED = 1088;
+    _CW_LOCKED = 1096;
+    _CW_FULL = 1104;                  # the desktop says that the window fills the screen, and its size before that
+    _CW_BACK_W = 1112;
+    _CW_BACK_H = 1120;
+    CYL_WINDOW_SIZE = 1128;
+}
+
+# Another way for Wayland's messages than the socket of our own: six functions, and behind them what they need.
+enum CylVia {
+    _CV_SEND = 0;                     # (win, at, fd): cyl__end_with
+    _CV_READ = 8;                     # (win, wait): cyl__wayland_read
+    _CV_DUE = 16;                     # (win): 0 when something was read already and waits, or -1
+    _CV_WAIT = 24;                    # (win, ms): fd_wait_ready for reading
+    _CV_CLOSE = 32;                   # (win)
+    _CV_KNOWS = 40;                   # (interface): the highest version of it that can go this way
+    _CV_SIZE = 48;
 }
 
 # A record with nothing in it, or 0.
@@ -188,6 +222,7 @@ fn cyl__new(desktop, w, h, flags): i64 {
     store64(win + _CW_H, h);
     store64(win + _CW_FLAGS, flags);
     store64(win + _CW_Q, q);
+    store64(win + _CW_Q_ROOM, _CYL_QUEUE);
     store64(win + _CW_FD, 0 - 1);
     store64(win + _CW_FOCUS, 0 - 1);
     store64(win + _CW_REP_AFTER, 400);
@@ -200,11 +235,34 @@ fn cyl__new(desktop, w, h, flags): i64 {
     return win;
 }
 
+# The place of the event that is `i`th in the queue, from 0.
+fn cyl__place(win, i): i64 {
+    return load64(win + _CW_Q) + (load64(win + _CW_Q_FROM) + i) % load64(win + _CW_Q_ROOM) * CYL_EVENT_SIZE;
+}
+
+# Twice the room, with what is in the queue in its order: 1, or 0 when it is large enough for anybody or there is no
+# memory.
+fn cyl__more_room(win): i64 {
+    var room = load64(win + _CW_Q_ROOM);
+    if (room >= _CYL_QUEUE_MOST) { return 0; }
+    var q = alloc(2 * room * CYL_EVENT_SIZE);
+    if (q == 0) { return 0; }
+    var i = 0;
+    while (i < load64(win + _CW_Q_N)) {
+        memcpy(q + i * CYL_EVENT_SIZE, cyl__place(win, i), CYL_EVENT_SIZE);
+        i = i + 1;
+    }
+    store64(win + _CW_Q, q);
+    store64(win + _CW_Q_FROM, 0);
+    store64(win + _CW_Q_ROOM, 2 * room);
+    return 1;
+}
+
 # Puts an event into the queue. One that has no room is dropped.
 fn cyl__push(win, kind, code, value, usage, px): i64 {
     var n = load64(win + _CW_Q_N);
-    if (n >= _CYL_QUEUE) { return 0; }
-    var ev = load64(win + _CW_Q) + (load64(win + _CW_Q_FROM) + n) % _CYL_QUEUE * CYL_EVENT_SIZE;
+    if (n >= load64(win + _CW_Q_ROOM)) { if (cyl__more_room(win) == 0) { return 0; } }
+    var ev = cyl__place(win, n);
     store64(ev + CYL_E_KIND, kind);
     store64(ev + CYL_E_CODE, code);
     store64(ev + CYL_E_VALUE, value);
@@ -221,9 +279,8 @@ fn cyl__push(win, kind, code, value, usage, px): i64 {
 fn cyl__pop(win, out): i64 {
     var n = load64(win + _CW_Q_N);
     if (n == 0) { return 0; }
-    var from = load64(win + _CW_Q_FROM);
-    memcpy(out, load64(win + _CW_Q) + from * CYL_EVENT_SIZE, CYL_EVENT_SIZE);
-    store64(win + _CW_Q_FROM, (from + 1) % _CYL_QUEUE);
+    memcpy(out, cyl__place(win, 0), CYL_EVENT_SIZE);
+    store64(win + _CW_Q_FROM, (load64(win + _CW_Q_FROM) + 1) % load64(win + _CW_Q_ROOM));
     store64(win + _CW_Q_N, n - 1);
     return 1;
 }
@@ -316,21 +373,36 @@ fn cyl__repeat(win, now): i64 {
 
 # ---- the pointer ----
 
+# The newest event in the queue if it is of that kind, or 0.
+fn cyl__newest(win, kind): i64 {
+    var n = load64(win + _CW_Q_N);
+    if (n == 0) { return 0; }
+    var last = cyl__place(win, n - 1);
+    if (load64(last + CYL_E_KIND) != kind) { return 0; }
+    store64(last + CYL_E_TIME, clock_now_ms());
+    return last;
+}
+
 fn cyl__move(win, x, y): i64 {
     store64(win + _CW_X, x);
     store64(win + _CW_Y, y);
     # Of several in a row only the last is of use to anybody.
-    var n = load64(win + _CW_Q_N);
-    if (n > 0) {
-        var last = load64(win + _CW_Q) + (load64(win + _CW_Q_FROM) + n - 1) % _CYL_QUEUE * CYL_EVENT_SIZE;
-        if (load64(last + CYL_E_KIND) == CYL_EV_MOTION) {
-            store64(last + CYL_E_X, x);
-            store64(last + CYL_E_Y, y);
-            store64(last + CYL_E_TIME, clock_now_ms());
-            return last;
-        }
-    }
-    return cyl__push(win, CYL_EV_MOTION, 0, 0, 0, 0);
+    var last = cyl__newest(win, CYL_EV_MOTION);
+    if (last == 0) { return cyl__push(win, CYL_EV_MOTION, 0, 0, 0, 0); }
+    store64(last + CYL_E_X, x);
+    store64(last + CYL_E_Y, y);
+    return last;
+}
+
+# The mouse moved by that much while the pointer is held. Here several in a row are all of use: their sum.
+fn cyl__turn(win, x, y): i64 {
+    var last = cyl__newest(win, CYL_EV_RELATIVE);
+    if (last != 0) {
+        x = x + load64(last + CYL_E_X);
+        y = y + load64(last + CYL_E_Y);
+    } else { last = cyl__push(win, CYL_EV_RELATIVE, 0, 0, 0, 0); }
+    if (last != 0) { store64(last + CYL_E_X, x); store64(last + CYL_E_Y, y); }
+    return last;
 }
 
 # ---- sizes ----

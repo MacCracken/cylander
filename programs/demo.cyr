@@ -1,17 +1,13 @@
 # demo.cyr — a window that shows what cylander gives: a square that follows the pointer, arrows and the wheel that
 # move it, and every event as a line on the terminal. Esc or the window's close ends it.
 # Ctrl+C copies where the square is, as "x y", and Ctrl+V puts it to a place that was copied, from here or anywhere.
+# M holds the pointer in the window or lets it go, and F11 is the whole screen and back.
 #
 #   demo [frames]      ends by itself after so many frames, for a try without hands
 include "lib/args.cyr"
 include "lib/fmt.cyr"
 include "src/lib.cyr"
-
-var g_x = 100;
-var g_y = 100;
-
-fn say(s): i64 { return file_write(1, s, strlen(s)); }
-fn say_int(v): i64 { var b[32]; var n = fmt_int_buf(v, &b); return file_write(1, &b, n); }
+include "programs/hands.cyr"
 
 fn draw(win, px): i64 {
     var w = cyl_width(win);
@@ -26,65 +22,6 @@ fn draw(win, px): i64 {
             x = x + 1;
         }
         y = y + 1;
-    }
-    return 0;
-}
-
-# The square to "x y", if the text is that.
-fn to_place(text): i64 {
-    say("pasted "); say(text); say("\n");
-    var n: i64[2];
-    var k = 0;
-    while (k < 2) {
-        var i = 0;
-        n[k] = 0;
-        while (i < 5 && load8(text) >= 48 && load8(text) <= 57) {
-            n[k] = n[k] * 10 + load8(text) - 48;
-            text = text + 1;
-            i = i + 1;
-        }
-        if (i == 0 || (k == 0 && load8(text) != 32)) { return 0; }
-        text = text + 1;
-        k = k + 1;
-    }
-    g_x = n[0];
-    g_y = n[1];
-    return 1;
-}
-
-fn on_event(win, ev): i64 {
-    var kind = cyl_event_kind(ev);
-    say(cyl_event_name(kind));
-    say(" code "); say_int(cyl_event_code(ev));
-    say(" value "); say_int(cyl_event_value(ev));
-    say(" mods "); say_int(cyl_event_mods(ev));
-    say(" at "); say_int(cyl_event_x(ev));
-    say(","); say_int(cyl_event_y(ev));
-    say("\n");
-    if (kind == CYL_EV_CLOSE) { return 1; }
-    if (kind == CYL_EV_RESIZE) { cyl_resize(win); }
-    if (kind == CYL_EV_MOTION) { g_x = cyl_event_x(ev); g_y = cyl_event_y(ev); }
-    if (kind == CYL_EV_WHEEL) { g_y = g_y - cyl_event_px(ev) / 256; }
-    if (kind == CYL_EV_PASTE) { to_place(cyl_pasted(win)); }
-    if (kind == CYL_EV_KEY && cyl_event_value(ev) == 1 && cyl_event_mods(ev) == CYL_CTRL) {
-        var what = takhti_key(cyl_event_usage(ev));
-        if (what == TAKHTI_COPY) {
-            var text[64];
-            var n = fmt_int_buf(g_x, &text);
-            store8(&text + n, 32);
-            n = n + 1 + fmt_int_buf(g_y, &text + n + 1);
-            say("copy "); say_int(cyl_copy(win, &text, n)); say("\n");
-        }
-        if (what == TAKHTI_PASTE && cyl_paste(win) == 0) { say("nothing to paste\n"); }
-        return 0;
-    }
-    if (kind == CYL_EV_KEY && cyl_event_value(ev) != 0) {
-        var u = cyl_event_usage(ev);
-        if (u == 0x29) { return 1; }
-        if (u == 0x4F) { g_x = g_x + 8; }
-        if (u == 0x50) { g_x = g_x - 8; }
-        if (u == 0x51) { g_y = g_y + 8; }
-        if (u == 0x52) { g_y = g_y - 8; }
     }
     return 0;
 }

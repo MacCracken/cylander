@@ -2,6 +2,32 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/), and versions follow [SemVer](https://semver.org/).
 
+## [0.5.0] - 2027-01-01
+
+A window that the graphics card draws into, for kiran's games, and what a game needs besides: the pointer held in the window, and the
+whole screen. A program that asks for none of it sees no difference, and has nothing of libwayland.
+
+### Added
+- **`dist/cylander-gpu.cyr`, a second bundle behind `dist/cylander.cyr`**: `cyl_gpu_open` opens a window without pixels, and
+  `cyl_gpu_display` and `cyl_gpu_surface` are libwayland's `wl_display*` and `wl_surface*` of it, which mabda and soorat draw through. Every
+  event and every other call is as with `cyl_open`. libwayland, 1.20 or later, is found in the running process and only carries the
+  messages ([ADR 002](docs/adr/002-a-window-for-the-graphics-card.md), [guide](docs/guides/graphics-card.md)). `cyl_gpu_open_over` takes a
+  connection that is there already
+- `cyl_hold_pointer`, `cyl_pointer_held` and the event `CYL_EV_RELATIVE`: the pointer stays where it is, is not seen, and the program hears how
+  far the mouse went. On Wayland by `zwp_pointer_constraints_v1` and `zwp_relative_pointer_v1`; `CYL_HAS_HOLD` for `cyl_has` says whether
+  the desktop has them
+- `cyl_set_fullscreen`, `cyl_fullscreen` and `CYL_HAS_FULLSCREEN`. A window that gives the screen back has the size from before
+- Both are for the windows of `cyl_open` too, on Wayland. aethersafha has neither, and `cyl_has` says so
+- `CYL_ERR_LIBRARY` when there is no C library in the process or no libwayland, and `CYL_ERR_NO_PIXELS` from `cyl_pixels` and `cyl_present` for
+  a window that the card draws
+- `programs/gpu.cyr`, drawn by the card through mabda, with a light for every key; `scripts/gpu-demo.sh` puts it together. In both
+  demos M holds the pointer and F11 is the whole screen
+
+### Changed
+- `cyl_forget` drops a movement of the held mouse as well, as it drops a click
+- The tests of keys, pointer and clipboard run for both kinds of window, and the demo in both has to say the same before libwayland's own
+  desktop
+
 ## [0.4.1] - 2026-12-31
 
 ### Fixed
